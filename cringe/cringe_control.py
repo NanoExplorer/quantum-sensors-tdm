@@ -7,6 +7,8 @@ import zmq
 import time
 CRINGE_PORT = 5509
 
+
+
 CRINGE_COMMANDS = {
     'setup_crate': {
         'fname': 'full_crate_init',
@@ -87,7 +89,55 @@ CRINGE_COMMANDS = {
         'args': None,
         'help': 'command cringe to resync the crate'
     },
+    'feedback_lock_all': {
+        'fname': 'rpc_feedback_lock_all',
+        'args': ["channel"],
+        'help': 'Turn on/off FBA/FBB for the master vector on the dfbclk. Channel can be "A","B", or "OFF"'
+    },
+    "set_tri_params":{
+        'fname': "rpc_set_tri_params",
+        'args': ["log2_dwell", "log2_num_steps", "step_size"],
+        'help': "set the parameters for the triangle generator."
+    },
+    "set_send_mode":{
+        'fname': "rpc_set_send_mode",
+        'args': ["channel"],
+        'help': "set the dfbclk master vector send mode to FBA/err (A), FBB/err (B), or FBA/FBB (AB). (setting to test_pattern is not implemented because it would crash dastard)"
+    },
+    "enable_triangle_all":{
+        'fname': "rpc_enable_triangle_all",
+        'args': ["channel"],
+        'help': "set the dfbclk master vector triangle on/off. Channel can be 'A', 'B', or 'OFF' to turn both triangles off."
+    },
+    "enable_triangle_column":{
+        'fname':'rpc_enable_triangle_column',
+        'args':['column','channel'],
+        'help':"""for a given "column", enable triangles like enable_triangle_all.
+        enable_triangle_all uses the master vector and so does not affect dfbs that have echo off (like 
+        db lines in sumo 2 systems). 
+        Here "column" is a number corresponding to the index in muxmaster's dfbraps list. 
+        That index = 2*(dfbx2 tab index starting at 0) + (channel number from tab - 1)
+        for more info see cringe/tune/muxmaster.py gatherAllCards()
+        """
+    },
+    'enable_dummy_triangle_for_echo':{
+        'fname': "rpc_enable_dummy_triangle_for_echo",
+        'args': ["row", "channel"],
+        'help': """ Designed to configure a row to echo the triangle onto
+        a feedback line for recording into the eventual data product.
+        As such, this not only enables the triangle, but also ensures that
+        the PID on that line is disabled and the send mode is configured
+        to return the triangle signal and the dac offset is 0.
+        """
+    },
+    "load_configuration":{
+        'fname': "rpc_load_configuration",
+        'args': ["filename"],
+        'help': "Command cringe to load its current configuration from a pickle file."
+    }
 }
+
+
 
 
 def build_zmq_addr(host='localhost', port=CRINGE_PORT):
@@ -103,6 +153,14 @@ class CringeControl:
         self.socket.connect(build_zmq_addr(host))
 
     def send(self, message):
+        self.socket.send(message.encode('ascii', 'ignore'))
+        reply = self.socket.recv().decode()
+        return reply
+
+    def starsend(self, cmd, *args):
+        message = cmd
+        for arg in args:
+            message = message + " " + arg
         self.socket.send(message.encode('ascii', 'ignore'))
         reply = self.socket.recv().decode()
         return reply
@@ -164,6 +222,10 @@ class CringeControl:
         return self.send(" ".join(("save_configuration",str(filename))))
         # The str is there to allow someone to pass a PosixPath in for the filename if they want
 
+    def load_configuration(self, filename):
+        return self.send(" ".join(("load_configuration",str(filename))))
+        # The str is there to allow someone to pass a PosixPath in for the filename if they want
+
     def resync(self):
         response = self.send("resync")
         time.sleep(5)
@@ -174,6 +236,59 @@ class CringeControl:
         reply = self.send(command)
         return reply
 
+    def feedback_lock_all(self, channel):
+        return self.starsend("feedback_lock_all", channel.upper())
+
+    def set_tri_params(self, log2_dwell, log2_num_steps, step_size):
+        return self.starsend("set_tri_params", log2_dwell, log2_num_steps, step_size)
+
+    def set_send_mode(self,channel):
+        return self.starsend("set_send_mode", channel.upper())
+
+    def enable_triangle_all(self,channel):
+        return self.starsend("enable_triangle_all", channel.upper())
+
+    def enable_triangle_column(self, column, channel):
+        """
+        for a given "column", enable triangles like enable_triangle_all.
+        enable_triangle_all uses the master vector and so does not affect dfbs that have echo off (like 
+        db lines in sumo 2 systems). 
+        Here "column" is a number corresponding to the index in muxmaster's dfbraps list. 
+        That index = 2*(dfbx2 tab index starting at 0) + (channel number from tab - 1)
+        for more info see cringe/tune/muxmaster.py gatherAllCards()
+        """
+        return self.starsend("enable_triangle_column", column, channel.upper())
+
+    def enable_dummy_triangle_for_echo(self, row, channel):
+        """ Designed to configure a row to echo the triangle onto
+    a feedback line for recording into the eventual data product.
+    As such, this not only enables the triangle, but also ensures that
+    the PID on that line is disabled and the send mode is configured
+    to return the triangle signal and the dac offset is 0.
+    """
+        return self.starsend("enable_dummy_triangle_for_echo", row, channel.upper())
+"""
+    todo:
+    (from my cringe plugin) so implementation shouldn't be too hard, since most is already implemented.
+    set row select parameters
+    set row select dacs
+    set row select sequence???
+    load configuration files???
+
+    done:
+    enable/disable triangle 1 row (same row on all cards) **
+    enable triangle for all channels on an arbitrary card (necessary for sumo2 acquisition of bias line, since those have rpc echo off)
+    enable/disable triangle all rows/all cards a and/or b *
+    set send mode for all rows/all cards *
+    set triangle parameters
+    lock all feedback a/b *
+    * these make use of the MASTER VECTOR so they won't affect cards with echo off. 
+        This is "important" for the sumo system that uses 2 cards for detector bias sweeping
+        On the new sumo system, that will probably be reduced to 1 card? and we'll only have 1 card of DFB
+    ** the way this is written in the cringe plugin, we loop over all crate widgets. Maybe we need to add a check
+        to see if master vector echo is off and skip it? 
+
+    """
 
 def cc_help():
     help_text = []
