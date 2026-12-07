@@ -28,6 +28,11 @@ from cringe.cringe_control import CRINGE_COMMANDS, build_zmq_addr
 from cringe.zmq_rep import ZmqRep
 from cringe.shared.rack_transport import write_wreg
 
+RPC_CHANNEL_HELPER = {
+    "A":(1,0),
+    "B":(0,1),
+    "OFF":(0,0)
+}
 
 class Cringe(QtWidgets.QWidget):
     '''CRate Interface for NextGen Electronics'''
@@ -401,7 +406,6 @@ class Cringe(QtWidgets.QWidget):
         )
         return True, ""
 
-
     def rpc_set_tower_card_all_channels(self, cardname, dacvalue):
         self.tune_widget.mm.setTowerCardAllChannelsToSameDAC(
             cardname, int(dacvalue))
@@ -455,10 +459,92 @@ class Cringe(QtWidgets.QWidget):
         self._save_settings(filename)
         return True, ""
 
+    def rpc_load_configuration(self,filename):
+        self.loadSettings(filename)
+        return True, ""
+
     def rpc_resync(self):
         self.resync_system.click()
         return True, ""
 
+    def rpc_feedback_lock_all(self, channel):
+        a,b = RPC_CHANNEL_HELPER[channel]
+        self.crate_widgets[0].dfbclk_widget1.master_vector.FBA_button.setChecked(a)
+        self.crate_widgets[0].dfbclk_widget1.master_vector.FBB_button.setChecked(b)
+        return True, ""
+
+    def rpc_set_tri_params(self, log2_dwell, log2_num_steps, step_size):
+        self.dwell.setValue(int(log2_dwell))
+        self.range.setValue(int(log2_num_steps))
+        self.step.setValue(int(step_size))
+        self.tri_idx_button.setChecked(1) # just ensuring that the triangle timebase is FRAME and not LSYNC.
+        # Not acutally sure what that means.
+        return True, ""
+
+    def rpc_set_send_mode(self, channel):
+        if channel == "A":
+            self.crate_widgets[0].dfbclk_widget1.master_vector.data_packet.setCurrentIndex(0)
+        elif channel == "B":
+            self.crate_widgets[0].dfbclk_widget1.master_vector.data_packet.setCurrentIndex(1)
+        elif channel == "AB":
+            self.crate_widgets[0].dfbclk_widget1.master_vector.data_packet.setCurrentIndex(2)
+        else:
+            return False, f"No such channel {channel}. (must be A, B or AB)"
+        return True, ""
+
+    def rpc_enable_triangle_all(self,channel):
+        a,b = RPC_CHANNEL_HELPER[channel]
+        self.crate_widgets[0].dfbclk_widget1.master_vector.TriA_button.setChecked(a)
+        self.crate_widgets[0].dfbclk_widget1.master_vector.TriB_button.setChecked(b)
+        return True, ""
+
+    def rpc_enable_triangle_column(self, column, channel):
+        a, b = RPC_CHANNEL_HELPER[channel]
+        self.tune_widget.mm.changedfbrow(
+            col=int(column),
+            row="master",
+            tria = a,
+            trib = b
+        )
+        return True, ""
+
+    def _rpc_helper_get_row_vector(self, widget_index, row_index):
+        """
+        Get a 'row vector' from a given BAD16 card.
+            Widget_index is the tab number (0 indexed) in cringe
+            row index is the row number.
+
+        The vector returned represents one row from that cringe tab,
+        with options such as DC, LO/HI, Triangle, low state dac output, high state dac ouptut, etc
+        see also: cringe/BADASS/badchn_builder.py
+        """
+        if row_index=="all":
+            vec = self.crate_widgets[widget_index].badrap_widget1.master_vector
+        else:
+            vec = self.crate_widgets[widget_index].badrap_widget1.chn_vectors[row_index]
+        return vec
+
+    def rpc_enable_dummy_triangle_for_echo(self, row, channel):
+        row = int(row)
+        a,b = RPC_CHANNEL_HELPER[channel]
+        for w in self.tune_widget.mm.dfbraps:
+            if w.MSTR_RX.isChecked(): 
+                # only act on columns that are receiving the master vector. 
+                # Otherwise this would activate the DB triangle on sumo2 for random rows,
+                # and we don't want that.
+                row_w = w.state_vectors[row]
+                row_w.TriA_button.setChecked(a)
+                row_w.TriB_button.setChecked(b)
+                if a:
+                    row_w.FBA_button.setChecked(0) # disable feedback if triangle is active
+                    row_w.d2a_A_spin.setValue(0)
+                    row_w.data_packet.setCurrentIndex(0) # FBA/err
+                if b:
+                    row_w.FBB_button.setChecked(0)
+                    row_w.d2a_B_spin.setValue(0)
+                    row_w.data_packet.setCurrentIndex(1) # FBB/err
+        return True, ""
+    
     def seqln_changed(self):
         if self.seqln_timer == None:
             self.seqln_timer = QtCore.QTimer()
