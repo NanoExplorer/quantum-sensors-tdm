@@ -9,6 +9,13 @@ sure that is always updated.)
 
 I also take some inspiration from Carl's squid screening code,
 especially as it relates to the structure of stored data.
+
+These functions try to ensure the setup is correct before measuring,
+but they don't do everything. If you want to make a robust
+data acquisition script that does everything, call 
+cc.load_configuration before a measurement to load a reference
+configuration of all the cringe settings. For SUMO2a that was 
+baked into the workflow (operator loaded a cringe pickle file)
 """
 
 from cringe import cringe_control
@@ -28,7 +35,7 @@ def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
     :type log2_dwell: int
     :param log2_num_steps: log2(number of steps per ramp)
     :type log2_num_steps: int
-    :param step_size: Number of DAC units to step by
+    :param step_size: Number of DAC units to step by. Unused but kept as a parameter so you can call this function with **dictionary_of_triangle_settings
     :param step_size: int
 
     :return: triangle wave period, in clock cycles.

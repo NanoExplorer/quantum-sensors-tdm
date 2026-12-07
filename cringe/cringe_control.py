@@ -226,7 +226,7 @@ class CringeControl:
     def save_configuration(self, filename):
         return self.send(" ".join(("save_configuration",str(filename))))
         # The str is there to allow someone to pass a PosixPath in for the filename if they want
-        
+
     def save_sequence(self, filename):
         return self.send(" ".join(("save_sequence",str(filename))))
 
@@ -280,10 +280,12 @@ class CringeControl:
     (from my cringe plugin) so implementation shouldn't be too hard, since most is already implemented.
     set row select parameters
     set row select dacs
-    set row select sequence???
-    load configuration files???
+    set row select sequence??? -- no. We'll just verify the sequency by having cringe dump
+    the sequence file and then making sure it's right. 
+    
 
     done:
+    load configuration files???
     enable/disable triangle 1 row (same row on all cards) **
     enable triangle for all channels on an arbitrary card (necessary for sumo2 acquisition of bias line, since those have rpc echo off)
     enable/disable triangle all rows/all cards a and/or b *
