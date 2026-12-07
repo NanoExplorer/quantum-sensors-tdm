@@ -149,11 +149,11 @@ class SV_array(QWidget):
         f.close()
         self.init_flag = 0
 
-    def saveSVfile(self):
+    def saveSVfile(self, filename=None):
         log.debug(tc.FCTCALL + "Save current state sequence to file: BAD16 /",
                   self.addr, tc.ENDC)
-
-        filename = str(QFileDialog.getSaveFileName()[0])
+        if filename is None:
+            filename = str(QFileDialog.getSaveFileName()[0])
         self.filenameEdit.setText(filename)
         f = open(filename, 'w')
         for idx in range(self.nstates):

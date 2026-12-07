@@ -77,6 +77,11 @@ CRINGE_COMMANDS = {
         'args':['filename'], 
         'help':'Command cringe to save its current configuration to a pickle file.'
     },
+    'save_sequence': {
+        'fname':'rpc_save_sequence', 
+        'args':['filename'], 
+        'help':'Command cringe to save the bad16 sequences.'
+    },
     'set_channel_offset': {
         'fname':'rpc_set_channel_offset', 
         'args':['col','row','a_or_b','dac'], 
@@ -221,6 +226,9 @@ class CringeControl:
     def save_configuration(self, filename):
         return self.send(" ".join(("save_configuration",str(filename))))
         # The str is there to allow someone to pass a PosixPath in for the filename if they want
+        
+    def save_sequence(self, filename):
+        return self.send(" ".join(("save_sequence",str(filename))))
 
     def load_configuration(self, filename):
         return self.send(" ".join(("load_configuration",str(filename))))
