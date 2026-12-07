@@ -269,11 +269,11 @@ class CringeControl:
 
     def enable_dummy_triangle_for_echo(self, row, channel):
         """ Designed to configure a row to echo the triangle onto
-    a feedback line for recording into the eventual data product.
-    As such, this not only enables the triangle, but also ensures that
-    the PID on that line is disabled and the send mode is configured
-    to return the triangle signal and the dac offset is 0.
-    """
+        a feedback line for recording into the eventual data product.
+        As such, this not only enables the triangle, but also ensures that
+        the PID on that line is disabled and the send mode is configured
+        to return the triangle signal and the dac offset is 0.
+        """
         return self.starsend("enable_dummy_triangle_for_echo", row, channel.upper())
 """
     todo:

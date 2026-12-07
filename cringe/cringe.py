@@ -461,7 +461,7 @@ class Cringe(QtWidgets.QWidget):
 
     def rpc_save_sequence(self, filename):
         state_widget_list = self.tune_widget.mm.badstates
-        for i,widget in state_widget_list:
+        for i,widget in enumerate(state_widget_list):
             widget.saveSVfile(filename=filename+str(i))
         return True, ""
 

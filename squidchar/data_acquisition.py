@@ -1,0 +1,138 @@
+"""
+These data acquisition routines are based on my 
+routines from squid_mux_cringe_pluginbut instead of being
+a plug-in to CRINGE they take advantage of the new remote
+commands that are implemented in the "advanced RPC edition"
+of CRINGE (you can check which version you're using by 
+looking at the title bar of the window. I am trying to make
+sure that is always updated.)
+
+I also take some inspiration from Carl's squid screening code,
+especially as it relates to the structure of stored data.
+"""
+
+from cringe import cringe_control
+from pathlib import Path 
+import yaml
+from datetime import datetime
+from squid_ssa_char.modules import daq as daqlib
+import time
+import numpy as np
+
+def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
+    """
+    The parameters here are the same as the numbers you'd find in the spin boxes in CRINGE under
+    triangle setup.
+
+    :param log2_dwell: log2(number of clock cycles to wait per step)
+    :type log2_dwell: int
+    :param log2_num_steps: log2(number of steps per ramp)
+    :type log2_num_steps: int
+    :param step_size: Number of DAC units to step by
+    :param step_size: int
+
+    :return: triangle wave period, in clock cycles.
+    :rtype: int
+    """
+    return(2**log2_dwell * 2**log2_num_steps * 2)
+
+class MuxQA:
+    def __init__(self, configfile,note=""):
+        with open(configfile, 'r') as yamlfile:
+            self.cfg = yaml.load(yamlfile, Loader=yaml.FullLoader)
+        self.cc = cringe_control.CringeControl()
+        dmy = datetime.now().strftime
+        self.rcw = self.cfg["chip_info"]["chip_rcw"]
+        if self.cfg["chip_info"]["n_chips"]==1:
+            self.dut_id = f'w{self.rcw[2]:02d}_r{self.rcw[0]:02d}_c{self.rcw[1]:02d}'
+            self.wafer_no = self.rcw[2]
+        else:
+            self.dut_id = ">1 duts"
+            self.wafer_no = "undefined"
+
+        self.dpath = Path(self.cfg["io"]["data_folder"].format(
+            WAFER_NO= self.wafer_no,
+            DUT_ID = self.dut_id,
+            CHIP_DESIGN=self.cfg["chip_info"]["chip_design_name"],
+            NOTE=note,
+            DMY=dmy
+        ))
+        if self.dpath.is_dir():
+            pass
+            # TODO: figure out if we want to force the user
+            # to change folders
+
+        self.dpath.mkdir(parents=True, exist_ok=True)
+
+    def sq1_set_tower(self,dac):
+        sq1_bias_tower=cfg["wiring"]["sq1_bias"]
+        if "sq1_bias_channels" in self.cfg["wiring"]:
+            for channel in self.cfg["wiring"]["sq1_bias_channels"]:
+                self.cc.set_tower_channel(sq1_bias_tower,str(channel),dac)
+        else:
+            self.cc.set_tower_card_all_channels(sq1_bias_tower,dac)
+    
+    def _sq1_bias_sweep(self,data_folder):
+        """
+        The backbone of both sq1 bias sweep and sq1 bias sweep nulls
+
+        """
+        # turn off all feedback PID loops
+        self.cc.feedback_lock_all("off")
+        self.sq1_set_tower(0)
+        tri_params = self.cfg["sq1_bias_ramp"]["triangle_params"]
+        self.cc.set_tri_params(**tri_params)
+        tri_pd = get_triangle_period(**tri_params)
+        daq = daqlib.Daq(tri_period=tri_pd)
+        sq1fb_loc = self.cfg["wiring"]["sq1_fb"]
+        ssafb_loc = self.cfg["wiring"]["ssa_fb"]
+        self.cc.enable_triangle_all(sq1fb_loc)
+        self.cc.set_send_mode(ssafb_loc)
+        time.sleep(1)
+        self.cc.resync()
+        time.sleep(1)
+        self.cc.feedback_lock_all(ssafb_loc)
+        echo_row = self.cfg["shared_test_params"]["row_for_triangle_echo"]
+        self.cc.enable_dummy_triangle_for_echo(echo_row, sq1fb_loc)
+        ramp_params = self.cfg["sq1_bias_ramp"]["bias_ramp"]
+        bias_array = np.linspace(
+            ramp_params["start_dac"], 
+            ramp_params["stop_dac"], 
+            ramp_params["num_steps"],
+            dtype=int
+        )
+        for bias_idx in tqdm(range(len(bias_array))):
+            self.sq1_set_tower(bias_array[bias_idx])
+            fb,err = daq.take_average_data()
+            np.savez_compressed(data_folder/f"bias{bias_array[bias_idx]}.npz")
+        self.cc.save_configuration(data_folder/"cringe_config.pkl")
+
+    def verify_sequence_states(self, seq_path, sequence):
+        with open(seq_path+"0", 'r') as seqfile0:
+            seq_file_lines_0 = seqfile0.readlines()
+        for i, state in sequence:
+            seq_arr = np.array(sequence)
+            if np.any(seq_arr) > 16:
+                raise RuntimeError("second bad card NYI")
+            seq_arr_0 = seq_arr[seq_arr<16]
+            # seq_arr_1 = seq_arr[seq_arr>=16]
+            seq_int_0 = np.sum(2**seq_arr_0)
+            # seq_int_1 = np.sum(2**seq_arr_1)
+            assert seq_int_0 == int(seq_file_lines_0[i]), f"for state {i} CRINGE and yaml sequences do not match"
+
+    def verify_normal_sequence_states(self, seq_path):
+        # translate the normal sequence from the yaml file into
+        # one that can be understood by verify_sequence_states
+        cs = self.cfg["wiring"]["cs_sequence"]
+        rs = self.cfg["wiring"]["rs_sequence"]
+        self.verify_sequence_states(seq_path, zip(rs,cs))
+
+    def verify_diagnostic_sequence_states(self,seq_path):
+        self.verify_sequence_states(seq_path, self.cfg["wiring"]["null_sweep"])
+
+    def sq1_bias_sweep(self):
+        # ensure that the states match what is in the yaml file
+        # call _sq1... with the correct folder name
+        data_folder = self.dpath / self.cfg["io"]["sq1_bias_folder"]
+        self.cc.save_sequence(data_folder / "sequence_card")
+        self.verify_normal_sequence_states(data_folder / "sequence_card")

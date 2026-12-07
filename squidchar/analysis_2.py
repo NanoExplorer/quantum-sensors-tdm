@@ -119,7 +119,7 @@ class SquidMuxQaAnalysis:
         and it shouldn't affect the linear fits at all. It's also surprisingly expensive? 
         maybe 4x the time it takes to load the bias sweep (3 seconds off / 11 seconds on)
         """
-        data = glob(str(Path(data_location)/"*"))
+        data = glob(str(Path(data_location)/"*.npz"))
         files = sorted(data, key=natural_keys)
         conf_bias_ramp = self.config["sq1_bias_ramp"]["bias_ramp"]
         #print(files)
