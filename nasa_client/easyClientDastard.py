@@ -1,4 +1,5 @@
 from . import rpc_client_for_easy_client
+from . import ridiculous_zmq_hack # this modifies the zmq module itself in-place, so you don't have to do anything other than import it
 import numpy
 import zmq
 import time
@@ -152,7 +153,7 @@ class EasyClientDastard():
         return list(range(self.numChannels))
 
     def tdmChannelNumber(self, col, row):
-        return col*self.numRows+row
+        return col*self.numRows+row + self.lancero_config["FirstRow"] # dynamically choose correct 1st channel number!
 
     # def fbChannelIndex(self, col, row):
     #     return 2*(col*self.numRows+row)+1
@@ -185,7 +186,7 @@ class EasyClientDastard():
         """
         if "chan0" in data:
             n = len(data["chan0"]) # simpulsesource does this
-        if "chan1" in data:
+        else:
             n = len(data["chan1"]) # tdm source with lancero does this
         dataOut = np.zeros((self.numColumns, self.numRows, n, 2),dtype="int32")
         if self.sourceName == "Lancero":
