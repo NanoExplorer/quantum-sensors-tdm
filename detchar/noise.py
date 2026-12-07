@@ -281,10 +281,10 @@ class NoiseSweep(NoiseAcquire):
                  temperature_list_k = [0.1],
                  signal_column_index=0,
                  voltage_source='tower',
-                 db_cardname = 'DB',
                  db_tower_channel='0',
                  cringe_control=None,
-                 temp_settle_delay_s = 300, **kwargs):
+                 temp_settle_delay_s = 300, 
+                 **kwargs):
 
         super().__init__(column_str, 
                          row_sequence_list, 
@@ -296,7 +296,6 @@ class NoiseSweep(NoiseAcquire):
                          adr_gui_control,
                          cringe_control=cringe_control,
                          db_source=voltage_source,
-                         db_card=db_cardname,
                          db_bay=db_tower_channel,
                          **kwargs
                          )
@@ -433,7 +432,8 @@ if __name__ == "__main__":
             rfb_ohm = config['calnums']['rfb'],
             temperature_list_k = config['runconfig']['bathTemperatures'],
             detector_bias_list = config['voltage_bias']['v_dac_list'],
-            db_tower_channel = column,
+            db_tower_channel = config['voltage_bias']['tower_channels'],
+            db_card = config['voltage_bias']['db_cardname'],
             signal_column_index = column,
             temp_settle_delay_s = config["runconfig"]["temp_settle_delay_s"],
             dfb_channels = config["dfb"]["channels"],
