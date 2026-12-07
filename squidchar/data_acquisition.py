@@ -111,35 +111,60 @@ class MuxQA:
         for bias_idx in tqdm(range(len(bias_array))):
             self.sq1_set_tower(bias_array[bias_idx])
             fb,err = daq.take_average_data()
-            np.savez_compressed(data_folder/f"bias{bias_array[bias_idx]}.npz")
-        self.cc.save_configuration(data_folder/"cringe_config.pkl")
+            np.savez_compressed(data_folder/f"bias{bias_array[bias_idx]}.npz", fb=fb)
+        self.cc.save_configuration((data_folder/"cringe_config.pkl").resolve())
+        self.dump_cfg_yaml(data_folder/"cfg.yaml")
 
     def verify_sequence_states(self, seq_path, sequence):
         with open(seq_path+"0", 'r') as seqfile0:
             seq_file_lines_0 = seqfile0.readlines()
-        for i, state in sequence:
-            seq_arr = np.array(sequence)
-            if np.any(seq_arr) > 16:
+        for i, state in enumerate(sequence):
+            seq_arr = np.array(state)
+            if np.any(seq_arr > 16):
                 raise RuntimeError("second bad card NYI")
             seq_arr_0 = seq_arr[seq_arr<16]
             # seq_arr_1 = seq_arr[seq_arr>=16]
             seq_int_0 = np.sum(2**seq_arr_0)
             # seq_int_1 = np.sum(2**seq_arr_1)
+            # print(seq_int_0, seq_file_lines_0[i])
             assert seq_int_0 == int(seq_file_lines_0[i]), f"for state {i} CRINGE and yaml sequences do not match"
 
     def verify_normal_sequence_states(self, seq_path):
         # translate the normal sequence from the yaml file into
         # one that can be understood by verify_sequence_states
-        cs = self.cfg["wiring"]["cs_sequence"]
         rs = self.cfg["wiring"]["rs_sequence"]
-        self.verify_sequence_states(seq_path, zip(rs,cs))
+        if self.cfg["wiring"]["is_two_level"]:
+            cs = self.cfg["wiring"]["cs_sequence"]
+            self.verify_sequence_states(seq_path, zip(rs,cs))
+        else:
+            self.verify_sequence_states(seq_path, rs)
+            # TODO: untested / test this. It probably won't work
+            # because 1ls usually take 2 badcards to work, and I have
+            # only implemented 1 badcard.
 
     def verify_diagnostic_sequence_states(self,seq_path):
         self.verify_sequence_states(seq_path, self.cfg["wiring"]["null_sweep"])
 
+    def dump_cfg_yaml(self, path):
+        with open(path, 'w') as yamlfile:
+            yaml.dump(self.cfg, yamlfile)
+
     def sq1_bias_sweep(self):
+        now = datetime.now()
+        timestr = now.strftime("T%H-%M-%S")
         # ensure that the states match what is in the yaml file
         # call _sq1... with the correct folder name
-        data_folder = self.dpath / self.cfg["io"]["sq1_bias_folder"]
-        self.cc.save_sequence(data_folder / "sequence_card")
+        data_folder = self.dpath / self.cfg["io"]["sq1_bias_folder"]+timestr
+        data_folder.mkdir(parents=True, exist_ok=True)
+        self.cc.save_sequence((data_folder / "sequence_card").resolve())
         self.verify_normal_sequence_states(data_folder / "sequence_card")
+        self._sq1_bias_sweep(data_folder)
+
+    def sq1_bias_sweep_null(self):
+        now = datetime.now()
+        timestr = now.strftime("T%H-%M-%S")
+        data_folder = self.dpath / self.cfg["io"]["sq1_nulls_folder"]+timestr
+        data_folder.mkdir(parents=True, exist_ok=True)
+        self.cc.save_sequence((data_folder / "sequence_card").resolve())
+        self.verify_diagnostic_sequence_states(data_folder / "sequence_card")
+        self._sq1_bias_sweep(data_folder)
