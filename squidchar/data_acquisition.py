@@ -116,6 +116,7 @@ class MuxQA:
         )
         for bias_idx in tqdm(range(len(bias_array))):
             self.sq1_set_tower(bias_array[bias_idx])
+            time.sleep(0.5)
             fb,err = daq.take_average_data()
             np.savez_compressed(data_folder/f"bias{bias_array[bias_idx]}.npz", fb=fb)
         self.cc.save_configuration((data_folder/"cringe_config.pkl").resolve())
@@ -169,7 +170,7 @@ class MuxQA:
     def sq1_bias_sweep_null(self):
         now = datetime.now()
         timestr = now.strftime("T%H-%M-%S")
-        data_folder = self.dpath / self.cfg["io"]["sq1_nulls_folder"]+timestr
+        data_folder = self.dpath / (self.cfg["io"]["sq1_nulls_folder"]+timestr)
         data_folder.mkdir(parents=True, exist_ok=True)
         self.cc.save_sequence((data_folder / "sequence_card").resolve())
         self.verify_diagnostic_sequence_states(data_folder / "sequence_card")
