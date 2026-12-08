@@ -165,7 +165,7 @@ class CringeControl:
     def starsend(self, cmd, *args):
         message = cmd
         for arg in args:
-            message = message + " " + arg
+            message = message + " " + str(arg)
         self.socket.send(message.encode('ascii', 'ignore'))
         reply = self.socket.recv().decode()
         return reply
