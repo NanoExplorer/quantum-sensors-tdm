@@ -25,6 +25,9 @@ from datetime import datetime
 from squid_ssa_char.modules import daq as daqlib
 import time
 import numpy as np
+from glob import glob
+from .analysis_helpers import natural_keys
+
 
 def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
     """
@@ -54,7 +57,7 @@ class MuxQA:
             self.dut_id = f'w{self.rcw[2]:02d}_r{self.rcw[0]:02d}_c{self.rcw[1]:02d}'
             self.wafer_no = self.rcw[2]
         else:
-            self.dut_id = ">1 duts"
+            self.dut_id = "several"
             self.wafer_no = "undefined"
 
         self.dpath = Path(self.cfg["io"]["data_folder"].format(
@@ -68,7 +71,9 @@ class MuxQA:
             pass
             # TODO: figure out if we want to force the user
             # to change folders
-
+        self.ncols = len(self.cfg["wiring"]["columns"])
+        self.usedrows = np.array(self.cfg["wiring"]["rs_sequence"])>=0
+        self.nrows = np.sum(self.usedrows)
         self.dpath.mkdir(parents=True, exist_ok=True)
 
     def sq1_set_tower(self,dac):
@@ -154,7 +159,7 @@ class MuxQA:
         timestr = now.strftime("T%H-%M-%S")
         # ensure that the states match what is in the yaml file
         # call _sq1... with the correct folder name
-        data_folder = self.dpath / self.cfg["io"]["sq1_bias_folder"]+timestr
+        data_folder = self.dpath / (self.cfg["io"]["sq1_bias_folder"]+timestr)
         data_folder.mkdir(parents=True, exist_ok=True)
         self.cc.save_sequence((data_folder / "sequence_card").resolve())
         self.verify_normal_sequence_states(data_folder / "sequence_card")
@@ -168,3 +173,36 @@ class MuxQA:
         self.cc.save_sequence((data_folder / "sequence_card").resolve())
         self.verify_diagnostic_sequence_states(data_folder / "sequence_card")
         self._sq1_bias_sweep(data_folder)
+
+    def set_offsets_for_input_ramp(self):
+        """
+        If we servo on sq1 for the input measurement, we need to 
+        ensure that all of the channels can lock.
+        """
+        
+        #first find the data. get candidate folders and select the most recent
+        data_folders = glob(str(self.dpath / self.cfg["io"]["sq1_bias_folder"]) + "*")
+        folders_sorted = sorted(data_folders,key=natural_keys) # shouldn't actually need natural keys... But it shouldn't hurt
+        latest = folders_sorted[-1]
+        data_files = glob(latest+"/*.npz")
+        # Now find something close to the correct bias
+        # TO BE CONTINUED...
+        bias_for_input_ramp = self.cfg["input_ramp"]["sq1_bias"]
+        # This does not need to be backwards compatible thank heavens
+        dfile_bias_list = []
+        for d_filename in data_files:
+            filepath = Path(d_filename)
+            file_name_only = filepath.name
+            bias_value = int(file_name_only.replace("bias","").replace(".npz",""))
+            dfile_bias_list.append(bias_value)
+        dfile_bias_arr = np.array(dfile_bias_list)
+        best_bias_idx = np.argmin(np.abs(dfile_bias_arr - bias_for_input_ramp))
+        data = np.load(data_files[best_bias_idx])["fb"]
+        ssa_loc = self.cfg["wiring"]["ssa_fb"]
+        for i in range(self.ncols):
+            for j in range(self.nrows):
+                fb = int(np.median(data[i,j]))
+                self.cc.set_channel_offset(str(i),str(j),ssa_loc,fb)
+
+    def input_ramp(self):
+        self.sq1_set_tower(self.cfg["input_ramp"]["sq1_bias"])
