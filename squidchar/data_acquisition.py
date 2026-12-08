@@ -27,7 +27,7 @@ import time
 import numpy as np
 from glob import glob
 from .analysis_helpers import natural_keys
-
+from tqdm.auto import tqdm
 
 def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
     """
@@ -51,7 +51,7 @@ class MuxQA:
         with open(configfile, 'r') as yamlfile:
             self.cfg = yaml.load(yamlfile, Loader=yaml.FullLoader)
         self.cc = cringe_control.CringeControl()
-        dmy = datetime.now().strftime
+        dmy = datetime.now().strftime("%d%b%y").lower()
         self.rcw = self.cfg["chip_info"]["chip_rcw"]
         if self.cfg["chip_info"]["n_chips"]==1:
             self.dut_id = f'w{self.rcw[2]:02d}_r{self.rcw[0]:02d}_c{self.rcw[1]:02d}'
@@ -75,9 +75,10 @@ class MuxQA:
         self.usedrows = np.array(self.cfg["wiring"]["rs_sequence"])>=0
         self.nrows = np.sum(self.usedrows)
         self.dpath.mkdir(parents=True, exist_ok=True)
+        self.navgs = self.cfg["shared_test_params"]["num_avgs"]
 
     def sq1_set_tower(self,dac):
-        sq1_bias_tower=cfg["wiring"]["sq1_bias"]
+        sq1_bias_tower=self.cfg["wiring"]["sq1_bias"]
         if "sq1_bias_channels" in self.cfg["wiring"]:
             for channel in self.cfg["wiring"]["sq1_bias_channels"]:
                 self.cc.set_tower_channel(sq1_bias_tower,str(channel),dac)
@@ -95,7 +96,7 @@ class MuxQA:
         tri_params = self.cfg["sq1_bias_ramp"]["triangle_params"]
         self.cc.set_tri_params(**tri_params)
         tri_pd = get_triangle_period(**tri_params)
-        daq = daqlib.Daq(tri_period=tri_pd)
+        daq = daqlib.Daq(tri_period=tri_pd, averages=self.navgs)
         sq1fb_loc = self.cfg["wiring"]["sq1_fb"]
         ssafb_loc = self.cfg["wiring"]["ssa_fb"]
         self.cc.enable_triangle_all(sq1fb_loc)
@@ -121,7 +122,7 @@ class MuxQA:
         self.dump_cfg_yaml(data_folder/"cfg.yaml")
 
     def verify_sequence_states(self, seq_path, sequence):
-        with open(seq_path+"0", 'r') as seqfile0:
+        with open(str(seq_path)+"0", 'r') as seqfile0:
             seq_file_lines_0 = seqfile0.readlines()
         for i, state in enumerate(sequence):
             seq_arr = np.array(state)
