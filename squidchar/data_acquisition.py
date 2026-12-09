@@ -88,13 +88,21 @@ class MuxQA:
         else:
             self.cc.set_tower_card_all_channels(sq1_bias_tower,dac)
     
-    def cringe_setup_common(self, fb_loc):
+    def cringe_setup_common(self, fb_loc, echo_channel=None):
+        """
+        Do normal things to get cringe into a known state
+        if echo_channel is None, the echo triangle will be put onto the
+        same channel as fb, otherwise you can set it somewhere else
+        (e.g. if you're servoing on ssafb and you want the triangle on sq1fb)
+        """
         self.cc.feedback_lock_all("off")
         self.cc.enable_triangle_all("off")
         self.cc.set_send_mode(fb_loc)
+        self.cc.set_channel_offset("all","all",fb_loc,8192) 
         self.cc.feedback_lock_all(fb_loc)
         echo_row = self.cfg["shared_test_params"]["row_for_triangle_echo"]
-        self.cc.enable_dummy_triangle_for_echo(echo_row, sq1fb_loc)
+        echo_chan = echo_channel or fb_loc
+        self.cc.enable_dummy_triangle_for_echo(echo_row, echo_chan)
         time.sleep(1)
         self.cc.resync()
         time.sleep(1)
@@ -113,7 +121,7 @@ class MuxQA:
         daq = daqlib.Daq(tri_period=tri_pd, averages=self.navgs)
         sq1fb_loc = self.cfg["wiring"]["sq1_fb"]
         ssafb_loc = self.cfg["wiring"]["ssa_fb"]
-        self.cringe_setup_common(ssafb_loc)
+        self.cringe_setup_common(ssafb_loc, echo_channel=sq1fb_loc)
         self.cc.enable_triangle_all(sq1fb_loc)
         ramp_params = self.cfg["sq1_bias_ramp"]["bias_ramp"]
         bias_array = np.linspace(
@@ -227,7 +235,7 @@ class MuxQA:
                 self.cc.enable_triangle_column(column, channel)
         elif self.cfg["wiring"]["input_card_type"] == "bad16":
             raise RuntimeError("BAD16 card input ramp NYI")
-        elif:
+        else:
             raise ValueError("invalid input_card_type")
 
     def input_ramp(self):
@@ -265,5 +273,28 @@ class MuxQA:
         self.dump_cfg_yaml(data_folder/"cfg.yaml")
 
     def fas_sweep_1d(self):
-        self.sq1_set_tower(self.cfg["fas_ramp"]["sq1_bias"]
+        # set up folder and bias sq1s
+        now = datetime.now()
+        timestr = now.strftime("T%H-%M-%S")
+        data_folder = self.dpath / self.cfg["io"]["fas_1d_folder"] / f"run{timestr}"
+        data_folder.mkdir(parents=True, exist_ok=True)
+        self.sq1_set_tower(self.cfg["fas_ramp"]["sq1_bias"])
 
+        # Configure the triangle and set up the easy client
+        tri_params = self.cfg["fas_ramp"]["triangle_params"]
+        self.cc.set_tri_params(**tri_params)
+        tri_pd = get_triangle_period(**tri_params)
+        daq = daqlib.Daq(tri_period=tri_pd, averages=self.navgs)
+
+        # Servo on the ssa
+        ssa_loc = self.cfg["wiring"]["ssa_fb"]
+        sq1_loc = self.cfg["wiring"]["sq1_fb"]
+        self.cringe_setup_common(ssa_loc, echo_channel=sq1_loc)
+
+        # enable the triangles
+        for card in self.cfg["fas_ramp"]["rs_card"]:
+            self.cc.set_rs_params(card, "all", tri=1)
+
+        time.sleep(0.5)
+        fb,err = daq.take_average_data()
+        np.savez_compressed(data_folder/"data.npz", fb=fb)
