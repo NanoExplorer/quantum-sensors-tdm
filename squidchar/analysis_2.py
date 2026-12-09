@@ -429,9 +429,10 @@ class SquidMuxQaAnalysis:
         # depending on the value of dwell there could be more.
         # or we could do it carl's way
         #zero_point_indices = aligned_data[0,triangle_row]==0
-        #zero_point = np.mean(aligned_data[:,:,zero_point_indices],axis=2)
+        #zero_point = np.mean(aligned_data[:,:,zero_point_indices],axis=2) 
         # that wins us like 0.8 dac units. As Hannes would say, if your experiment relies
         # on 0.8 dac units, you've designed your experiment wrong.
+        # We could also use "baseline" data. Nah.
         shifted_data = (averaged_data.transpose(2,0,1) - averaged_data[:,:,0]).transpose(1,2,0)
         #shifted_data = (aligned_data.transpose(2,0,1) - zero_point).transpose(1,2,0)
         scaled_data = sq1fb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)

@@ -88,13 +88,24 @@ class MuxQA:
         else:
             self.cc.set_tower_card_all_channels(sq1_bias_tower,dac)
     
+    def cringe_setup_common(self, fb_loc):
+        self.cc.feedback_lock_all("off")
+        self.cc.enable_triangle_all("off")
+        self.cc.set_send_mode(fb_loc)
+        self.cc.feedback_lock_all(fb_loc)
+        echo_row = self.cfg["shared_test_params"]["row_for_triangle_echo"]
+        self.cc.enable_dummy_triangle_for_echo(echo_row, sq1fb_loc)
+        time.sleep(1)
+        self.cc.resync()
+        time.sleep(1)
+
     def _sq1_bias_sweep(self,data_folder):
         """
         The backbone of both sq1 bias sweep and sq1 bias sweep nulls
 
         """
         # turn off all feedback PID loops
-        self.cc.feedback_lock_all("off")
+        
         self.sq1_set_tower(0)
         tri_params = self.cfg["sq1_bias_ramp"]["triangle_params"]
         self.cc.set_tri_params(**tri_params)
@@ -102,14 +113,8 @@ class MuxQA:
         daq = daqlib.Daq(tri_period=tri_pd, averages=self.navgs)
         sq1fb_loc = self.cfg["wiring"]["sq1_fb"]
         ssafb_loc = self.cfg["wiring"]["ssa_fb"]
+        self.cringe_setup_common(ssafb_loc)
         self.cc.enable_triangle_all(sq1fb_loc)
-        self.cc.set_send_mode(ssafb_loc)
-        time.sleep(1)
-        self.cc.resync()
-        time.sleep(1)
-        self.cc.feedback_lock_all(ssafb_loc)
-        echo_row = self.cfg["shared_test_params"]["row_for_triangle_echo"]
-        self.cc.enable_dummy_triangle_for_echo(echo_row, sq1fb_loc)
         ramp_params = self.cfg["sq1_bias_ramp"]["bias_ramp"]
         bias_array = np.linspace(
             ramp_params["start_dac"], 
@@ -208,8 +213,57 @@ class MuxQA:
                 fb = int(np.median(data[i,j]))
                 self.cc.set_channel_offset(str(i),str(j),ssa_loc,fb)
 
+    def set_input_triangle(self, state):
+        """
+        parses the input triangle location from the config file
+        and turns the triangle on or off based on "state": True=on, False=off
+        """
+        if self.cfg["wiring"]["input_card_type"] == "dfb":
+            if state:
+                channel=self.cfg["wiring"]["input_card_channel"]
+            else:
+                channel="off"
+            for column in self.cfg["wiring"]["input_card_locations"]:
+                self.cc.enable_triangle_column(column, channel)
+        elif self.cfg["wiring"]["input_card_type"] == "bad16":
+            raise RuntimeError("BAD16 card input ramp NYI")
+        elif:
+            raise ValueError("invalid input_card_type")
+
     def input_ramp(self):
+        # Bias the squids
+        now = datetime.now()
+        timestr = now.strftime("T%H-%M-%S")
+        data_folder = self.dpath / self.cfg["io"]["input_ramp_folder"] / f"run{timestr}"
+        data_folder.mkdir(parents=True, exist_ok=True)
         self.sq1_set_tower(self.cfg["input_ramp"]["sq1_bias"])
+
+        # Configure the triangle and set up the easy client
+        tri_params = self.cfg["input_ramp"]["triangle_params"]
+        self.cc.set_tri_params(**tri_params)
+        tri_pd = get_triangle_period(**tri_params)
+        daq = daqlib.Daq(tri_period=tri_pd, averages=self.navgs)
+
+        # Configure the servo
+        servo_on = self.cfg["input_ramp"]["servo_on"]+"_fb"
+        fb_loc = self.cfg["wiring"][servo_on]
+        self.cringe_setup_common(fb_loc)
+
+        # I could imagine the baseline acquisition coming
+        # in handy for noise statistics.
+        self.set_input_triangle(False)
+
+        time.sleep(0.5)
+        fb,err = daq.take_average_data()
+        np.savez_compressed(data_folder/"baselines.npz", fb=fb)
+
+        self.set_input_triangle(True)
+        time.sleep(0.5)
+        fb,err = daq.take_average_data()
+        np.savez_compressed(data_folder/"data.npz", fb=fb)
+        self.cc.save_configuration((data_folder/"cringe_config.pkl").resolve())
+        self.dump_cfg_yaml(data_folder/"cfg.yaml")
 
     def fas_sweep_1d(self):
         self.sq1_set_tower(self.cfg["fas_ramp"]["sq1_bias"]
+
