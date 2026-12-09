@@ -517,17 +517,29 @@ class Cringe(QtWidgets.QWidget):
     def _rpc_helper_get_row_vector(self, widget_index, row_index):
         """
         Get a 'row vector' from a given BAD16 card.
-            Widget_index is the tab number (0 indexed) in cringe
+            Widget_index is the tab number (0 indexed, including only bad cards) in cringe
             row index is the row number.
 
         The vector returned represents one row from that cringe tab,
         with options such as DC, LO/HI, Triangle, low state dac output, high state dac ouptut, etc
         see also: cringe/BADASS/badchn_builder.py
+
+        Note that the functionality is slightly changed from the version of this function that appeared in the
+        plugin! Now our index only indexes badcards so we are agnostic to the number of dfbcards or the position
+        of the badcards, only their order. Also we always return an array! if widget_index is all the array might
+        contain several items, otherwise it will only contain 1. Either way you can then do `for vec in <return value>`...
         """
-        if row_index=="all":
-            vec = self.crate_widgets[widget_index].badrap_widget1.master_vector
-        else:
-            vec = self.crate_widgets[widget_index].badrap_widget1.chn_vectors[row_index]
+        badraps=self.tune_widget.mm.badraps
+        if widget_index == "all":
+            if row_index == "all":
+                vec = [b.master_vector for b in badraps]
+            else:
+                vec = [b.chn_vectors[int(row_index)] for b in badraps] # don't know why you'd want to do this, but ok
+        else:   
+            if row_index=="all":
+                vec = [badraps[int(widget_index)].master_vector]
+            else:
+                vec = [badraps[int(widget_index)].chn_vectors[int(row_index)]]
         return vec
 
     def rpc_enable_dummy_triangle_for_echo(self, row, channel):
@@ -551,6 +563,33 @@ class Cringe(QtWidgets.QWidget):
                     row_w.data_packet.setCurrentIndex(1) # FBB/err
         return True, ""
     
+    def rpc_set_rs_params(self, widget_index, row_index, dc, set_hi, tri):
+        # all the parameters are strings so we have to be mindful
+        dc = int(dc)
+        set_hi = int(set_hi)
+        tri = int(tri)
+        # get_row_vector is designed to accept strings.
+        for vec in self._rpc_helper_get_row_vector(widget_index, row_index):
+            if row_index=="all": # ensure that everything gets set properly
+                # since if the setChecked call matches the existing state of the button
+                # it doesn't trigger a send event and may leave some channels alone
+                # in other states
+                vec.dc_button.setChecked(1-dc)
+                vec.LoHi_button.setChecked(1-set_hi)
+                vec.Tri_button.setChecked(1-tri)
+            vec.dc_button.setChecked(dc)
+            vec.LoHi_button.setChecked(set_hi)
+            vec.Tri_button.setChecked(tri)
+        return True, ""
+
+    def rpc_set_rs_dacs(self, widget_index, row_index, dac_low, dac_hi):
+        dac_low = int(dac_low)
+        dac_hi = int(dac_hi)
+        for vec in self._rpc_helper_get_row_vector(widget_index, row_index):
+            vec.d2a_lo_spin.setValue(dac_low)
+            vec.d2a_hi_spin.setValue(dac_hi)
+        return True,""
+
     def seqln_changed(self):
         if self.seqln_timer == None:
             self.seqln_timer = QtCore.QTimer()

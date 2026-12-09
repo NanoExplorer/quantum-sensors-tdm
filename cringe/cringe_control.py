@@ -5,6 +5,7 @@ G Hilton 2020-12
 '''
 import zmq
 import time
+import warnings
 CRINGE_PORT = 5509
 
 
@@ -139,6 +140,16 @@ CRINGE_COMMANDS = {
         'fname': "rpc_load_configuration",
         'args': ["filename"],
         'help': "Command cringe to load its current configuration from a pickle file."
+    },
+    "set_rs_params":{
+        'fname': "rpc_set_rs_params",
+        'args':["widget_index", "row_index", "dc", "lohi", "tri"],
+        'help': "Set the toggle buttons for one or all bad16 channels."
+    },
+    "set_rs_dacs":{
+        'fname':'rpc_set_rs_dacs',
+        'args':["widget_index", "row_index",'dac_low', 'dac_high'],
+        'help': "Set the DAC values for one or all bad16 channels"
     }
 }
 
@@ -275,11 +286,46 @@ class CringeControl:
         to return the triangle signal and the dac offset is 0.
         """
         return self.starsend("enable_dummy_triangle_for_echo", row, channel.upper())
+
+    def set_rs_params(self, widget_index="all", row_index="all", dc=False, lohi="lo", tri=False):
+        """
+        Set dc, lo/hi, and tri button state for some or all bad16 lines.
+        Widget Index sets which RS tab to use, zero-indexed from the list of bad16 tabs.
+        row_index sets which row to set.
+
+        lo/hi should be a string of "lo" or  "hi" (or "low" or "high", case insensitive)
+        and remember that it has no effect unelss DC is True
+
+        """
+        # sanitize inputs
+        if dc:
+            dc=1
+        else:
+            dc=0
+
+        if tri:
+            tri=1
+        else:
+            tri=0
+
+        if lohi[0:2].lower()=="lo":
+            is_hi = 0
+        elif lohi[0:2].lower()=="hi":
+            is_hi = 1
+        else:
+            raise ValueError(f"set_rs_params expects 'lo' or 'hi' for parameter 'lohi'; got {lohi}")
+        
+        if dc and tri and is_hi:
+            warnings.warn("All 3 RS buttons were set to on. This is unusual...")
+
+        return self.starsend("set_rs_params", widget_index, row_index, dc, is_hi, tri)
+
+    def set_rs_dacs(self, widget_index="all", row_index="all", dac_low=0, dac_high=0):
+        return self.starsend("set_rs_dacs", widget_index, row_index, dac_low, dac_high)
 """
     todo:
     (from my cringe plugin) so implementation shouldn't be too hard, since most is already implemented.
-    set row select parameters
-    set row select dacs
+
     set row select sequence??? -- no. We'll just verify the sequency by having cringe dump
     the sequence file and then making sure it's right. 
     
@@ -297,6 +343,8 @@ class CringeControl:
         On the new sumo system, that will probably be reduced to 1 card? and we'll only have 1 card of DFB
     ** the way this is written in the cringe plugin, we loop over all crate widgets. Maybe we need to add a check
         to see if master vector echo is off and skip it? 
+    set row select parameters
+    set row select dacs
 
     """
 
