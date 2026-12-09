@@ -398,9 +398,16 @@ class Cringe(QtWidgets.QWidget):
             set_b = int(dac)
             # if you pass None to the changedfbrow function, it doesn't modify
             # that value
+        if col=="all":
+            col = -1 # This will get the dfbclk widget out of muxmaster, and hopefullly it will do its 
+            # master vector broadcast.
+        if row=="all":
+            row = "master" 
+        else:
+            row = int(row)
         self.tune_widget.mm.changedfbrow(
             col=int(col),
-            row=int(row),
+            row=row,
             d2aA=set_a,
             d2aB=set_b
         )
