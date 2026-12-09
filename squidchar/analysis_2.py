@@ -384,7 +384,12 @@ class SquidMuxQaAnalysis:
         chips that don't have integrated interface circuits
         It probably will be.
         """
-        data = np.load(Path(data_location)/"data.npz")["data"] * self.polarity
+        data_loc = Path(data_location)/"data.npz"
+        try:
+            data = np.load(data_loc)["fb"] 
+        except KeyError:
+            data = np.load(data_loc)["data"] 
+        data *= self.polarity
         triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
         data[:,triangle_row] *= self.polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
         return data
