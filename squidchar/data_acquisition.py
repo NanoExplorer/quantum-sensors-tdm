@@ -16,6 +16,9 @@ data acquisition script that does everything, call
 cc.load_configuration before a measurement to load a reference
 configuration of all the cringe settings. For SUMO2a that was 
 baked into the workflow (operator loaded a cringe pickle file)
+
+These scripts ensure that the dfb cards are correct,
+but don't do much if anything to configure the bad cards.
 """
 
 from cringe import cringe_control
@@ -176,7 +179,7 @@ class MuxQA:
         self.verify_diagnostic_sequence_states(data_folder / "sequence_card")
         self._sq1_bias_sweep(data_folder)
 
-    def set_offsets_for_input_ramp(self):
+    def set_ssafb_for_sq1_servo(self):
         """
         If we servo on sq1 for the input measurement, we need to 
         ensure that all of the channels can lock.
@@ -188,7 +191,6 @@ class MuxQA:
         latest = folders_sorted[-1]
         data_files = glob(latest+"/*.npz")
         # Now find something close to the correct bias
-        # TO BE CONTINUED...
         bias_for_input_ramp = self.cfg["input_ramp"]["sq1_bias"]
         # This does not need to be backwards compatible thank heavens
         dfile_bias_list = []
@@ -208,3 +210,6 @@ class MuxQA:
 
     def input_ramp(self):
         self.sq1_set_tower(self.cfg["input_ramp"]["sq1_bias"])
+
+    def fas_sweep_1d(self):
+        self.sq1_set_tower(self.cfg["fas_ramp"]["sq1_bias"]

@@ -487,6 +487,7 @@ class SquidMuxQaAnalysis:
             # having nice calibrations. If you want good calibration, you need to do the 2d sweep.
             # I guess we could also do averages of PAIRS of PS and CS, but I don't know how much that would gain us.
             # I don't think it would be worth the effort.
+            # No. all the fas series resistances are usually within 0.5%
             dac_volts = np.median(np.array(self.cryostat["crate"]["bad16_voltages"]))
         )
         # from here on out this is almost just copy/pasted from reduce_detector_bias_sweep
