@@ -3,6 +3,7 @@ import warnings
 from dataclasses import dataclass
 import numpy as np
 from scipy import stats
+from glob import glob
 
 
 def atoi(text):
@@ -44,6 +45,12 @@ class DacCircuit:
 
     def dac_to_i(self, dac):
         return self.dac_to_v(dac) / self.r
+
+def get_most_recent_data_folder(base_path):
+    data_folders = glob(str(base_path) + "*")
+    folders_sorted = sorted(data_folders,key=natural_keys) 
+    latest = folders_sorted[-1]
+    return latest
 
 @dataclass
 class SquidFeedbackCircuit(DacCircuit):

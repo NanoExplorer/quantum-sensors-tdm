@@ -29,7 +29,7 @@ from squid_ssa_char.modules import daq as daqlib
 import time
 import numpy as np
 from glob import glob
-from .analysis_helpers import natural_keys
+from .analysis_helpers import natural_keys, get_most_recent_data_folder
 from tqdm.auto import tqdm
 
 def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
@@ -199,9 +199,7 @@ class MuxQA:
         """
         
         #first find the data. get candidate folders and select the most recent
-        data_folders = glob(str(self.dpath / self.cfg["io"]["sq1_bias_folder"]) + "*")
-        folders_sorted = sorted(data_folders,key=natural_keys) # shouldn't actually need natural keys... But it shouldn't hurt
-        latest = folders_sorted[-1]
+        latest = get_most_recent_data_folder(self.dpath / self.cfg["io"]["sq1_bias_folder"])
         data_files = glob(latest+"/*.npz")
         # Now find something close to the correct bias
         bias_for_input_ramp = self.cfg["input_ramp"]["sq1_bias"]
