@@ -222,18 +222,6 @@ class SquidMuxQaAnalysis:
         delta_i = dev_max_i-dev_min_i
         self.imod_max = np.max(delta_i, axis=0)
         return icmax,icmin, rs_plus_rp, rnrsrp_fits.slope 
-
-    def analyze_sq1_null_sweep(
-        self,
-        dev_max_i, 
-        dev_max_v, 
-        dev_min_i, 
-        dev_min_v
-    ):
-        # old code relied a lot on hardcoding which values in the sequence meant what.
-        # Let's try to avoid that. 
-
-        pass
         
     def determine_num_cells_in_series(self):
         # for the null sweep, we can determine how many cells are placed in series in any given configuration.
