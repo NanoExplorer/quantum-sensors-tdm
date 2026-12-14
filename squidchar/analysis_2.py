@@ -85,8 +85,8 @@ class SquidMuxQaAnalysis:
         """
 
         rs_sequence = self.config["wiring"]["rs_sequence"]
-        if "bad16_to_ps_map" in self.cryostat["crate"]:
-            ps_sequence_map = self.cryostat["crate"]["bad16_to_ps_map"]
+        if "bad16_to_ps_map" in self.config["wiring"]:
+            ps_sequence_map = self.config["wiring"]["bad16_to_ps_map"]
             ps_sequence_map[-1]=-1
             ps_sequence = [ps_sequence_map[badchan] for badchan in rs_sequence]
         else:
@@ -96,8 +96,8 @@ class SquidMuxQaAnalysis:
 
         if self.config["wiring"]["is_two_level"]:
             cs_bad16_sequence = self.config["wiring"]["cs_sequence"]
-            if "bad16_to_cs_map" in self.cryostat["crate"]:
-                cs_sequence_map = self.cryostat["crate"]["bad16_to_cs_map"]
+            if "bad16_to_cs_map" in self.config["wiring"]:
+                cs_sequence_map = self.config["wiring"]["bad16_to_cs_map"]
                 cs_sequence_map[-1]=-1
                 cs_sequence = [cs_sequence_map[badchan] for badchan in cs_bad16_sequence] 
             else:
