@@ -167,9 +167,11 @@ class SquidMuxQaAnalysis:
         except IndexError:
             print("Check your config files to ensure that your wiring/sq1_fb value is A or B")
             raise
+        cryostat_ssa_rseries = np.array(self.cryostat["ssa_fb_series_resistance"])
+        crate_ssa_rseries = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_rseries"])
         ssafb_circuit = SeriesArrayCircuit(
             m=self.cryostat["ssa_mratio"], 
-            r=np.array(self.cryostat["ssa_fb_series_resistance"]),
+            r=cryostat_ssa_rseries+crate_ssa_rseries,
             dac_volts=ssafb_dac_volts
         )
 
@@ -402,14 +404,15 @@ class SquidMuxQaAnalysis:
         except IndexError:
             print("Check your config files to ensure that your wiring/sq1_fb value is A or B")
             raise
-        
+        cryostat_sq1fb_r = np.array(self.cryostat["sq1_fb_series_resistance"])
+        crate_sq1fb_r = np.array(self.cryostat["crate"][f"dfb_{sq1fb_loc}_rseries"])
         sq1fb_circuit=SquidFeedbackCircuit(
             m=self.config["chip_info"]["sq1_min"]/self.config["chip_info"]["sq1_mfb"],
-            r=np.array(self.cryostat["sq1_fb_series_resistance"]),
+            r=cryostat_sq1fb_r+crate_sq1fb_r,
             dac_volts=np.array(sq1fb_dac_volts)
         )
         db_circuit = InputCircuit(
-            r=np.array(self.cryostat["db_series_resistance"]),
+            r=np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"]),
             dac_volts=np.array(self.cryostat["crate"]["db_voltages"])
         )
         triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
@@ -470,13 +473,15 @@ class SquidMuxQaAnalysis:
         except IndexError:
             print("Check your config files to ensure that your wiring/ssa_fb value is A or B")
             raise
+        cryostat_ssa_rseries = np.array(self.cryostat["ssa_fb_series_resistance"])
+        crate_ssa_rseries = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_rseries"])
         ssafb_circuit = SeriesArrayCircuit(
             m=self.cryostat["ssa_mratio"], 
-            r=np.array(self.cryostat["ssa_fb_series_resistance"]),
+            r=cryostat_ssa_rseries+crate_ssa_rseries,
             dac_volts=ssafb_dac_volts
         )
         pscs_circuit = RowSelectCircuit(
-            r=np.median(np.array(self.cryostat["fas_series_resistance"])), 
+            r=np.median(np.array(self.cryostat["fas_series_resistance"])+np.array(self.cryostat["crate"]["bad16_rseries"])), 
             # we have to assume that PS current === CS current, which precludes
             # having nice calibrations. If you want good calibration, you need to do the 2d sweep.
             # I guess we could also do averages of PAIRS of PS and CS, but I don't know how much that would gain us.
