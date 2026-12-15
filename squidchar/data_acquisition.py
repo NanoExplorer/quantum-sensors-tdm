@@ -31,6 +31,7 @@ import numpy as np
 from glob import glob
 from .analysis_helpers import natural_keys, get_most_recent_data_folder
 from tqdm.auto import tqdm
+from git import Repo
 
 def get_triangle_period(log2_dwell=2, log2_num_steps=10, step_size=6):
     """
@@ -79,6 +80,9 @@ class MuxQA:
         self.nrows = np.sum(self.usedrows)
         self.dpath.mkdir(parents=True, exist_ok=True)
         self.navgs = self.cfg["shared_test_params"]["num_avgs"]
+        this_files_location = Path(__file__).parent.resolve()
+        git = Repo(this_files_location,search_parent_directories=True)
+        self.cfg["io"]["acquire_version"]=git.head.object.hexsha
 
     def sq1_set_tower(self,dac):
         sq1_bias_tower=self.cfg["wiring"]["sq1_bias"]
