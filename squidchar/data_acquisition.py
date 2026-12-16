@@ -147,18 +147,22 @@ class MuxQA:
         self.dump_cfg_yaml(data_folder/"cfg.yaml")
 
     def verify_sequence_states(self, seq_path, sequence):
-        with open(str(seq_path)+"0", 'r') as seqfile0:
-            seq_file_lines_0 = seqfile0.readlines()
+        max_states = []
+        for state in sequence:
+            max_states.append(max(state))
+        n_bad_cards = max(max_states)//16 + 1
+        seq_files = []
+        for i in range(n_bad_cards):
+            with open(str(seq_path)+str(i), 'r') as seqfile:
+                seq_files.append(seqfile.readlines())
         for i, state in enumerate(sequence):
             seq_arr = np.array(state)
-            if np.any(seq_arr > 16):
-                raise RuntimeError("second bad card NYI")
-            seq_arr_0 = seq_arr[seq_arr<16]
-            # seq_arr_1 = seq_arr[seq_arr>=16]
-            seq_int_0 = np.sum(2**seq_arr_0)
-            # seq_int_1 = np.sum(2**seq_arr_1)
-            # print(seq_int_0, seq_file_lines_0[i])
-            assert seq_int_0 == int(seq_file_lines_0[i]), f"for state {i} CRINGE and yaml sequences do not match"
+            for j in range(n_bad_cards):
+                seq_arr_one_card = seq_arr[np.logical_and(seq_arr<16*(j+1),seq_arr>=16*j)]
+                seq_arr_one_card -= 16*j 
+                seq_int = np.sum(2**seq_arr_one_card)
+
+                assert seq_int == int(seq_files[j][i]), f"for state {i} CRINGE and yaml sequences do not match"
 
     def verify_normal_sequence_states(self, seq_path):
         # translate the normal sequence from the yaml file into
