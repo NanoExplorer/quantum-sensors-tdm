@@ -481,7 +481,7 @@ class SquidMuxQaAnalysis:
             dac_volts=ssafb_dac_volts
         )
         pscs_circuit = RowSelectCircuit(
-            r=np.median(np.array(self.cryostat["fas_series_resistance"])+np.array(self.cryostat["crate"]["bad16_rseries"])), 
+            r=np.nanmedian(np.array(self.cryostat["fas_series_resistance"])+np.array(self.cryostat["crate"]["bad16_rseries"])), 
             # we have to assume that PS current === CS current, which precludes
             # having nice calibrations. If you want good calibration, you need to do the 2d sweep.
             # I guess we could also do averages of PAIRS of PS and CS, but I don't know how much that would gain us.
