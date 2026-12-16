@@ -204,8 +204,7 @@ class CringeControl:
             ('set_channel_offset', col, row, a_or_b, str(int(dac)))))
 
     def set_tower_card_all_channels(self, cardname, dacvalue):
-        return self.send(' '.join(
-            ('set_tower_card_all_channels', cardname, dacvalue)))
+        return self.starsend('set_tower_card_all_channels', cardname, dacvalue)
 
     def relock_fba(self, col, row):
         return self.send(' '.join(

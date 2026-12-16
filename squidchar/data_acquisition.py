@@ -87,8 +87,12 @@ class MuxQA:
     def sq1_set_tower(self,dac):
         sq1_bias_tower=self.cfg["wiring"]["sq1_bias"]
         if "sq1_bias_channels" in self.cfg["wiring"]:
-            for channel in self.cfg["wiring"]["sq1_bias_channels"]:
-                self.cc.set_tower_channel(sq1_bias_tower,str(channel),dac)
+            towerchans = self.cfg["wiring"]["sq1_bias_channels"]
+            if type(towerchans) is str and "all" in towerchans:
+                self.cc.set_tower_card_all_channels(sq1_bias_tower,dac)
+            elif type(towerchans) is list:
+                for channel in towerchans:
+                    self.cc.set_tower_channel(sq1_bias_tower,str(channel),dac)
         else:
             self.cc.set_tower_card_all_channels(sq1_bias_tower,dac)
     
