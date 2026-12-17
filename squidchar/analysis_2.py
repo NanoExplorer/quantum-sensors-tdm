@@ -415,13 +415,13 @@ class SquidMuxQaAnalysis:
         # due to having different input circuits on different columns (dfb) vs rows (bad16)
         db_series_r = np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"])
         db_dac_v = np.array(self.cryostat["crate"]["db_voltages"])
-        if self.cfg["wiring"]["input_card_type"] == "dfb":
+        if self.config["wiring"]["input_card_type"] == "dfb":
             db_circuit = InputCircuit(
                 r=db_series_r,
                 dac_volts=db_dac_v
             )
-        elif self.cfg["wiring"]["input_card_type"] == "bad16":
-            inp_seq = np.array(self.cfg["wiring"]["bad16_input_sequence"])
+        elif self.config["wiring"]["input_card_type"] == "bad16":
+            inp_seq = np.array(self.config["wiring"]["bad16_input_sequence"])
             db_series_r_sequence = db_series_r[inp_seq]
             db_dac_v_sequence = db_dac_v[inp_seq]
             db_dac_v_sequence[inp_seq==-1]=0 # prevent confusion by zeroing out rows without input circuits
@@ -449,7 +449,7 @@ class SquidMuxQaAnalysis:
         #shifted_data = (aligned_data.transpose(2,0,1) - zero_point).transpose(1,2,0)
         scaled_data = sq1fb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)
         bcast_arg = [data.shape[1], data.shape[0], data.shape[2]]
-        if self.cfg["wiring"]["input_card_type"] == "dfb":
+        if self.config["wiring"]["input_card_type"] == "dfb":
             # Keep pulling the trick where you transpose the data so that its last dimension matches the 
             # dimension of whatever you want to multiply by, which is column-wise resistors in this case
             scaled_triangle = db_circuit.dac_to_i(shifted_data[:,triangle_row].T).T # (.T is the same as transpose(1,0)
