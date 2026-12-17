@@ -244,7 +244,17 @@ class MuxQA:
             for column in self.cfg["wiring"]["input_card_locations"]:
                 self.cc.enable_triangle_column(column, channel)
         elif self.cfg["wiring"]["input_card_type"] == "bad16":
-            raise RuntimeError("BAD16 card input ramp NYI")
+            in_cards = self.cfg["wiring"]["input_card_locations"]
+            for chan in self.cfg["wiring"]["input_card_channel"]:
+                card_idx = in_cards[chan//16]
+                card_channel = chan%16
+                self.cc.set_rs_params(
+                    widget_index=card_idx, 
+                    row_index=card_channel,
+                    dc=self.cfg["input_ramp"]["use_dc"], 
+                    # THE ENTIRE
+                    tri=state # AREA!
+                )
         else:
             raise ValueError("invalid input_card_type")
 
