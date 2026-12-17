@@ -411,10 +411,26 @@ class SquidMuxQaAnalysis:
             r=cryostat_sq1fb_r+crate_sq1fb_r,
             dac_volts=np.array(sq1fb_dac_volts)
         )
-        db_circuit = InputCircuit(
-            r=np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"]),
-            dac_volts=np.array(self.cryostat["crate"]["db_voltages"])
-        )
+        # We need to handle input circuit scaling differently between dfb and bad16 cards
+        # due to having different input circuits on different columns (dfb) vs rows (bad16)
+        db_series_r = np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"])
+        db_dac_v = np.array(self.cryostat["crate"]["db_voltages"]
+        if self.cfg["wiring"]["input_card_type"] == "dfb":
+            db_circuit = InputCircuit(
+                r=db_series_r,
+                dac_volts=db_dac_v)
+            )
+        elif self.cfg["wiring"]["input_card_type"] == "bad16":
+            inp_seq = np.array(self.cfg["wiring"]["bad16_input_sequence"])
+            db_series_r_sequence = db_series_r[inp_seq]
+            db_dac_v_sequence = db_dac_v[inp_seq]
+            db_dac_v_sequence[inp_seq==-1]=0 # prevent confusion by zeroing out rows without input circuits
+            db_circuit = InputCircuit(
+                r=db_series_r_sequence,
+                dac_volts = db_dac_v_sequence
+            )
+        else:
+            raise ValueError("Invalid input card type in config yaml")
         triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
         aligned_data=align_single_ramp(data, triangle_row)
         if do_averaging:
@@ -432,13 +448,29 @@ class SquidMuxQaAnalysis:
         shifted_data = (averaged_data.transpose(2,0,1) - averaged_data[:,:,0]).transpose(1,2,0)
         #shifted_data = (aligned_data.transpose(2,0,1) - zero_point).transpose(1,2,0)
         scaled_data = sq1fb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)
-        # Keep pulling the trick where you transpose the data so that its last dimension matches the 
-        # dimension of whatever you want to multiply by, which is column-wise resistors in this case
-        scaled_triangle = db_circuit.dac_to_i(shifted_data[:,triangle_row].T).T # (.T is the same as transpose(1,0)
-        # unfortunately the triangle row in scaled_data now contains junk (an incorrectly scaled triangle)
-        # let's fix this to prevent confusion
-        scaled_data[:,triangle_row] = scaled_triangle
-        return scaled_data, scaled_triangle
+        bcast_arg = [data.shape[1], data.shape[0], data.shape[2]]
+        if self.cfg["wiring"]["input_card_type"] == "dfb":
+            # Keep pulling the trick where you transpose the data so that its last dimension matches the 
+            # dimension of whatever you want to multiply by, which is column-wise resistors in this case
+            scaled_triangle = db_circuit.dac_to_i(shifted_data[:,triangle_row].T).T # (.T is the same as transpose(1,0)
+            # The triangle has shape [columns, time], and to make sure it's always the same shape
+            # regardless of whether the input is on the dfb or input we should 
+            # instead broadcast it to shape [columns, rows, time]. But broadcast_to alwas puts existing
+            # dimensions last, so we need to broadcast it to [rows,columns,time] first and then transpose
+            data_shaped_triangle = np.broadcast_to(scaled_triangle,bcast_arg).transpose(1,0,2)
+        else:
+            # input triangle on bad16 card
+            # The arrays in the db circuit have shape [n_rows]
+            triangle = shifted_data[:,triangle_row]
+            # our triangle has shape [ncols, time]. Broadcast it to [rows, columns, time]
+            # then transpose it to [columns, time, rows]
+            broadcast_triangle = np.broadcast_to(triangle,bcast_arg).transpose(1,2,0)
+            scaled_triangle = db_circuit.dac_to_i(broadcast_triangle)
+            # go from [column, time, row] to [row, column, time]
+            data_shaped_triangle = scaled_triangle.transpose(2,0,1)
+        # zero out the triangle row in the original data since it no longer makes sense
+        scaled_data[:,triangle_row] = 0
+        return scaled_data, data_shaped_triangle
 
     def analyze_db_sweep_sq1_servo(self, data, triangle):
         """
@@ -446,17 +478,12 @@ class SquidMuxQaAnalysis:
         this function. If you servoed on the SSA, we'd need a different function.
         """
         data = data[:,self.usedrows]
+        triangle = triangle[:,self.usedrows]
         # since we servoed on sq1, there should be a simple linear response between
         # the triangle and the data. The meaning of that line will be different on 
         # different devices, however. For now we're assuming you have a bypass resistor
         # and output the slope of these lines as the ratio of your shunt/bypass resistance
-
-        # The triangle has shape [columns, time], and to do an efficient linear fit we can 
-        # instead broadcast it to shape [columns, rows, time]. But broadcast_to alwas puts existing
-        # dimensions last, so we need to broadcast it to [rows,columns,time] first and then transpose
-        bcast_arg = [data.shape[1], data.shape[0], data.shape[2]]
-        data_shaped_triangle = np.broadcast_to(triangle,bcast_arg).transpose(1,0,2)
-        result = stats.linregress(data_shaped_triangle, data, axis=2)
+        result = stats.linregress(triangle, data, axis=2)
         self.shunt_bypass_ratio = result.slope
         return result
 
