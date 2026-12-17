@@ -149,7 +149,10 @@ class MuxQA:
     def verify_sequence_states(self, seq_path, sequence):
         max_states = []
         for state in sequence:
-            max_states.append(max(state))
+            try:
+                max_states.append(max(state))
+            except ValueError:
+                pass
         n_bad_cards = max(max_states)//16 + 1
         seq_files = []
         for i in range(n_bad_cards):
@@ -318,3 +321,26 @@ class MuxQA:
         time.sleep(0.5)
         fb,err = daq.take_average_data()
         np.savez_compressed(data_folder/"data.npz", fb=fb)
+
+    def null_sweep_to_file(self,save_file_location):
+        sequence = self.cfg["wiring"]["null_sweep"]
+        max_states = []
+        for state in sequence:
+            try:
+                max_states.append(max(state))
+            except ValueError:
+                pass
+        n_bad_cards = max(max_states)//16 + 1
+
+        for i in range(n_bad_cards):
+            with open(str(save_file_location)+str(i), 'w') as seqfile:
+                for j in range(64):
+                    try:
+                        seq_arr = np.array(sequence[j])
+                        seq_arr_this_card = seq_arr[np.logical_and(seq_arr<16*(i+1),seq_arr>=16*i)]
+                        seq_arr_this_card -= 16*i
+                        seq_int = int(np.sum(2**seq_arr_this_card))
+                    except IndexError:
+                        seq_int = 0
+                    seqfile.write(f"{seq_int}\n")
+       

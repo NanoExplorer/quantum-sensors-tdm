@@ -375,7 +375,7 @@ class SquidMuxQaAnalysis:
         chips that don't have integrated interface circuits
         It probably will be.
         """
-        data = self.load_single_sweep(data_location, servo_on=self.cfg["input_ramp"]["servo_on"])
+        data = self.load_single_sweep(data_location, servo_on=self.config["input_ramp"]["servo_on"])
         
         return data
 
@@ -387,7 +387,7 @@ class SquidMuxQaAnalysis:
         except KeyError:
             data = np.load(data_loc)["data"] 
         triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
-        if servo_on=="sq1"
+        if servo_on=="sq1":
             data *= self.sq1_polarity
             data[:,triangle_row] *= self.sq1_polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
         else:
