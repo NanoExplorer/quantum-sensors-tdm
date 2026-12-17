@@ -72,9 +72,10 @@ class SquidMuxQaAnalysis:
             self.cryostat = yaml.load(yamlfile, Loader=yaml.FullLoader)["cryostat"]
         self.ncols = len(self.config["wiring"]["columns"])
         self.usedrows = np.array(self.config["wiring"]["rs_sequence"])>=0
-        self.polarity = self.config["wiring"]["fb_polarity"]
-        assert np.abs(self.polarity)==1, "polarity must be 1 or -1"
-
+        self.ssa_polarity = self.config["wiring"]["ssa_fb_polarity"]
+        assert np.abs(self.ssa_polarity)==1, "polarity must be 1 or -1"
+        self.sq1_polarity = self.config["wiring"]["sq1_fb_polarity"]
+        assert np.abs(self.sq1_polarity)==1, "polarity must be 1 or -1"
 
     def sequence_num_to_row_select(self, seq_num):
         """
@@ -132,7 +133,7 @@ class SquidMuxQaAnalysis:
                 continue # it's just the 0 bias data again
             # We sorted the files list, so i should index the bias too
             raw_data = np.load(npzfile)["fb"] 
-            raw_data = self.polarity*raw_data
+            raw_data = self.ssa_polarity*raw_data
             # be aware that this also sets the polarity of the triangle, which probably isn't what you want.
             #it doesnt matter here but might in other cases
 
@@ -374,17 +375,25 @@ class SquidMuxQaAnalysis:
         chips that don't have integrated interface circuits
         It probably will be.
         """
+        data = self.load_single_sweep(data_location, servo_on=self.cfg["input_ramp"]["servo_on"])
+        
+        return data
+
+    def load_single_sweep(self,data_location,servo_on="ssa"):
+
         data_loc = Path(data_location)/"data.npz"
         try:
             data = np.load(data_loc)["fb"] 
         except KeyError:
             data = np.load(data_loc)["data"] 
-        data *= self.polarity
         triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
-        data[:,triangle_row] *= self.polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
+        if servo_on=="sq1"
+            data *= self.sq1_polarity
+            data[:,triangle_row] *= self.sq1_polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
+        else:
+            data *= self.ssa_polarity
+            data[:,triangle_row] *= self.ssa_polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
         return data
-
-
 
     def reduce_detector_bias_sweep(self, data, do_averaging=True):
         """
@@ -448,7 +457,7 @@ class SquidMuxQaAnalysis:
         shifted_data = (averaged_data.transpose(2,0,1) - averaged_data[:,:,0]).transpose(1,2,0)
         #shifted_data = (aligned_data.transpose(2,0,1) - zero_point).transpose(1,2,0)
         scaled_data = sq1fb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)
-        bcast_arg = [data.shape[1], data.shape[0], data.shape[2]]
+        bcast_arg = [scaled_data.shape[1], scaled_data.shape[0], scaled_data.shape[2]]
         if self.config["wiring"]["input_card_type"] == "dfb":
             # Keep pulling the trick where you transpose the data so that its last dimension matches the 
             # dimension of whatever you want to multiply by, which is column-wise resistors in this case
@@ -488,8 +497,7 @@ class SquidMuxQaAnalysis:
         return result
 
     def load_1d_pscs_sweep(self,data_location):
-        return self.load_detector_bias_sweep(data_location)
-        # By happy coincidence, this ends up doing exactly what I wanted already.
+        return self.load_single_sweep(data_location)
 
     def reduce_1d_pscs_sweep(self,data,do_averaging=True):
         # servoing on ssa
