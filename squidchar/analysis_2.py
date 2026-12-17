@@ -386,7 +386,7 @@ class SquidMuxQaAnalysis:
 
 
 
-    def reduce_detector_bias_sweep(self, data,do_averaging=True):
+    def reduce_detector_bias_sweep(self, data, do_averaging=True):
         """
         I don't yet know whether this will end up being the same as the
         corresponding ramp for the input ramp test that is performed on 
@@ -395,7 +395,6 @@ class SquidMuxQaAnalysis:
         Wait, maybe not. I think in the sumo1 cryostat we had been servoing on the series array
         still when taking input ramp data.
         """
-        
         # servoing on sq1 for db sweep. This is not always the case, and will need updated for sumo1. Or we change sumo1 to servo on sq1. shrug.
         assert self.config["input_ramp"]["servo_on"]=="sq1", "need code update to handle ssa-servoed input ramps"
         sq1fb_loc=self.config["wiring"]["sq1_fb"].lower()
@@ -404,6 +403,7 @@ class SquidMuxQaAnalysis:
         except IndexError:
             print("Check your config files to ensure that your wiring/sq1_fb value is A or B")
             raise
+        # Set up the feedback squid 1 scaling
         cryostat_sq1fb_r = np.array(self.cryostat["sq1_fb_series_resistance"])
         crate_sq1fb_r = np.array(self.cryostat["crate"][f"dfb_{sq1fb_loc}_rseries"])
         sq1fb_circuit=SquidFeedbackCircuit(
