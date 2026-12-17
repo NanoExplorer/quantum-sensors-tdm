@@ -414,11 +414,11 @@ class SquidMuxQaAnalysis:
         # We need to handle input circuit scaling differently between dfb and bad16 cards
         # due to having different input circuits on different columns (dfb) vs rows (bad16)
         db_series_r = np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"])
-        db_dac_v = np.array(self.cryostat["crate"]["db_voltages"]
+        db_dac_v = np.array(self.cryostat["crate"]["db_voltages"])
         if self.cfg["wiring"]["input_card_type"] == "dfb":
             db_circuit = InputCircuit(
                 r=db_series_r,
-                dac_volts=db_dac_v)
+                dac_volts=db_dac_v
             )
         elif self.cfg["wiring"]["input_card_type"] == "bad16":
             inp_seq = np.array(self.cfg["wiring"]["bad16_input_sequence"])
