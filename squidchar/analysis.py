@@ -1,410 +1,538 @@
-import numpy as np
+"""
+Rewrite analysis.py 
+
+"""
+import matplotlib
 from matplotlib import pyplot as plt
-from matplotlib.collections import LineCollection
-from scipy import stats
-from dataclasses import dataclass
-plt.rcParams['figure.constrained_layout.use']=True
-from scipy.signal import decimate
 from glob import glob
 import re
+import yaml
+from pathlib import Path
+import numpy as np
+from dataclasses import dataclass
 import warnings
+from scipy import stats,signal
+import pandas as pd
 
-# Note: most arrays have indices [bias, fb/err, column, row, time]
-from .analysis_helpers import natural_keys, SeriesArrayCircuit, SquidBiasCircuit, InputCircuit, align_ramp
+from .analysis_helpers import natural_keys, SquidBiasCircuit, SeriesArrayCircuit, compute_ics
+from .analysis_helpers import greedy_linear_fit, SquidFeedbackCircuit, InputCircuit, align_single_ramp
+from .analysis_helpers import triangle_dwell_time_averaging, RowSelectCircuit
 
-
-
-def load_big_ramp(file_pattern):
+class SquidMuxQaAnalysis:
     """
-    Probably don't use this function because super fine grid sampling is unnecessary.
+    This object tries to keep track of parameters about the system and devices that are being
+    analyzed. "pure math" functions have been moved to analysis_helpers.py, i.e. functions that 
+    just take in arrays and output arrays and don't need to know about the devices themselves, like
+    how many rows or columns there are.
 
-    Warning: if you're using this loader function, make sure you have around 
-    32 GB of ram available. I'll do my best to clean up arrays as they become unused
-    but the single data array takes up ~4 GB and we need to do calculations and make 
-    other similar sized arrays etc
+    This object can load data, convert it to real units, and automate passing data to the pure math functions
+    to extract usfeul parameters like parasitic, series, and normal resistances, switch and squid Ics, etc.
 
-    With 300 points in the ramp, all 8 columns and 24 rows and 8192 triangle time, on a mac M3,
-    I measured peak usage of 13 GB. So could maybe run on 16 GB ram system if you're careful...
-    Still seems like a lot though...
-    But 300x8x24x8192x4 = 1.8 GiB so even only making like 5 arrays this size gets you in trouble.
+    This object does not allow you to plot the data. Plotting depends more strongly on the architecture
+    under test, so here we'll just try to return data that's easy to plot and then make plotting scripts
+    on a per-cryostat/per-architecture basis. (some cryostats are better off with one plot per chip, others are 
+    better off with one plot per column, so it's hard to generalize plotting like you can with data)
+    
+    fields that eventually get added to this object:
+    analyze_squid_1_bias_sweep:
+        rn_plus_rs_plus_rp
+        rs_plus_rp
+        sq1_icmax
+        sq1_icmin
+        imod_max
+
+    get_rpara_from_null_sweep:
+        rpara
+
+    calculate_switch_ics:
+        switch_ics
+
+    make_column_params_table:
+        column_params_table
+
+    make_row_params_table:
+        row_params_table
+        rseries
+        rnormal
+
+    I haven't kept good track of the order you should run things in. 
+    I think it's as simple as get_rpara_from_null_sweep calculate_switch_ics and analyze_squid_1_bias_sweep
+    need to happen before make_row_params_table or make_column_params_table, 
+    and if you don't it'll raise an AttributeError
     """
-    files = sorted(glob(file_pattern),key=natural_keys)
-    data_list = []
-    for file in files:
-        z = np.load(file)
-        data_list.append(z["data_array"].astype("float32")) # float32 should have enough 
-        # precision for our numbers and use half the memory of the float64 that it's stored as
-        # The full bias list should be available in the final file.
-    return np.vstack(data_list),z["bias_array"].astype("float32"),z
-    # If we don't cast the bias array to float32 also, we'll end up with a lot of float64 arrays later
+    def __init__(self, config_file):
+        with open(config_file) as yamlfile:
+            self.config = yaml.load(yamlfile, Loader=yaml.FullLoader)
+        cryostat_file = self.config["wiring"]["cryostat"]
+        # the path to the cryostat file will be relative to that of the
+        # config file
+        cfg_path = Path(config_file)
+        cryo_path = cfg_path.parent / cryostat_file
+        with open(cryo_path) as yamlfile:
+            self.cryostat = yaml.load(yamlfile, Loader=yaml.FullLoader)["cryostat"]
+        self.ncols = len(self.config["wiring"]["columns"])
+        self.usedrows = np.array(self.config["wiring"]["rs_sequence"])>=0
+        self.ssa_polarity = self.config["wiring"]["ssa_fb_polarity"]
+        assert np.abs(self.ssa_polarity)==1, "polarity must be 1 or -1"
+        self.sq1_polarity = self.config["wiring"]["sq1_fb_polarity"]
+        assert np.abs(self.sq1_polarity)==1, "polarity must be 1 or -1"
 
-def mem_audit():
-    try:
-        snap = tracemalloc.take_snapshot()
-        stats = snap.statistics('lineno')
-        for i in range(10):
-            print(stats[i])
-    except RuntimeError:
-        print("No audit available. Start tracemalloc first with tracemalloc.start()")
-    except NameError:
+    def sequence_num_to_row_select(self, seq_num):
+        """
+        for consistency, this will always return a 2-tuple
+        if the mux setup is two-level-switched, it will be (row/pixel select, chip/cluster select)
+        if it's not two-level-switched, it will be (row select, None)
+
+        """
+
+        rs_sequence = self.config["wiring"]["rs_sequence"]
+        if "bad16_to_ps_map" in self.config["wiring"]:
+            ps_sequence_map = self.config["wiring"]["bad16_to_ps_map"]
+            ps_sequence_map[-1]=-1
+            ps_sequence = [ps_sequence_map[badchan] for badchan in rs_sequence]
+        else:
+            ps_sequence = rs_sequence
+        ps_sequence = np.array(ps_sequence)
+        rs = ps_sequence[seq_num]
+
+        if self.config["wiring"]["is_two_level"]:
+            cs_bad16_sequence = self.config["wiring"]["cs_sequence"]
+            if "bad16_to_cs_map" in self.config["wiring"]:
+                cs_sequence_map = self.config["wiring"]["bad16_to_cs_map"]
+                cs_sequence_map[-1]=-1
+                cs_sequence = [cs_sequence_map[badchan] for badchan in cs_bad16_sequence] 
+            else:
+                cs_sequence = cs_bad16_sequence
+            cs_sequence = np.array(cs_sequence)
+            cs = cs_sequence[seq_num]
+            
+        else:
+            cs = None
+        return (rs,cs)
+        
+    def load_squid_1_bias_sweep(self, data_location,do_averaging=False):
+        """
+        Use this to load bias sweep files in "Carl's format" 
+        This is the same for both the null sweep and the sq1b sweep.
+
+        Averaging is an option, but in this case it doesn't seem to be worth it.
+        In the line plots you only notice the difference if you look really closely,
+        and it shouldn't affect the linear fits at all. It's also surprisingly expensive? 
+        maybe 4x the time it takes to load the bias sweep (3 seconds off / 11 seconds on)
+        """
+        data = glob(str(Path(data_location)/"*.npz"))
+        files = sorted(data, key=natural_keys)
+        conf_bias_ramp = self.config["sq1_bias_ramp"]["bias_ramp"]
+        #print(files)
+        bias_arr = np.linspace(conf_bias_ramp["start_dac"],conf_bias_ramp["stop_dac"],conf_bias_ramp["num_steps"])
+        fb_max = []
+        fb_min = []
+        fb_avg = []
+        for i,npzfile in enumerate(files):
+            if "baselines.npz" in npzfile:
+                continue # it's just the 0 bias data again
+            # We sorted the files list, so i should index the bias too
+            raw_data = np.load(npzfile)["fb"] 
+            raw_data = self.ssa_polarity*raw_data
+            # be aware that this also sets the polarity of the triangle, which probably isn't what you want.
+            #it doesnt matter here but might in other cases
+
+            # right now, all we need from the raw data is min/max/avg.
+            # We can improve the stats later.
+            # raw data has indices [column, row_sequence, time]
+            ramp_row = self.config["shared_test_params"]["row_for_triangle_echo"]
+            if do_averaging:
+                aligned_data = align_single_ramp(raw_data,ramp_row)
+                data = triangle_dwell_time_averaging(aligned_data, ramp_row)
+            else:
+                data = raw_data
+            fb_max.append(np.max(data,axis=2))
+            fb_min.append(np.min(data,axis=2))
+            fb_avg.append(np.mean(data,axis=2))
+        # returned arrays have index [bias_step_number, column, row_sequence] 
+        return(bias_arr, np.array(fb_avg), np.array(fb_min), np.array(fb_max))
+
+    def reduce_squid_1_bias_sweep(self, bias_arr, fb_avg, fb_min, fb_max):
+        sq1b_series_r = np.array(self.cryostat["sq1_bias_series_resistance"])
+        sq1b_dac_v = np.array(self.cryostat["sq1_bias_voltages"])
+        sq1b_circuit = SquidBiasCircuit(r=sq1b_series_r, dac_volts=sq1b_dac_v)
+        bias_tiled = np.broadcast_to(bias_arr, (self.ncols, len(bias_arr))).transpose([1,0])
+        sq1_bias_i = sq1b_circuit.dac_to_i(bias_tiled)
+        # this array now has index [bias_step_number, column] and units A
+        # also sq1_bias_i is the current going through the shunt in parallel with the sq1 chip
+        # plt.figure()
+        # plt.plot(sq1_bias_i[:,1])
+        ssafb_loc=self.config["wiring"]["ssa_fb"].lower()
+        try:
+            ssafb_dac_volts = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_voltages"])
+        except IndexError:
+            print("Check your config files to ensure that your wiring/sq1_fb value is A or B")
+            raise
+        cryostat_ssa_rseries = np.array(self.cryostat["ssa_fb_series_resistance"])
+        crate_ssa_rseries = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_rseries"])
+        ssafb_circuit = SeriesArrayCircuit(
+            m=self.cryostat["ssa_mratio"], 
+            r=cryostat_ssa_rseries+crate_ssa_rseries,
+            dac_volts=ssafb_dac_volts
+        )
+
+        fb_max = fb_max - fb_avg[0]
+        fb_min = fb_min - fb_avg[0] 
+        fb_max_i = ssafb_circuit.dac_to_i(fb_max.transpose([0,2,1])).transpose([0,2,1])
+        fb_min_i = ssafb_circuit.dac_to_i(fb_min.transpose([0,2,1])).transpose([0,2,1])
+        # The array needs to have the column index as its last index to multiply it by per-column
+        # resistors. That's what the transpose is for. Immediately transpose it back to keep
+        # consistency [bias_step_number, column, row_sequence]
+        device_max_v = ((sq1_bias_i - fb_max_i.transpose([2,0,1])) * np.array(self.cryostat["sq1_shunts"])).transpose([1,2,0])
+        device_min_v = ((sq1_bias_i - fb_min_i.transpose([2,0,1])) * np.array(self.cryostat["sq1_shunts"])).transpose([1,2,0])
+        #This time we transpose the array so that we can subtract it from the bias array (which doesn't know about rows) 
+        # so we make the row number the first index. Again we immediately transpose it back.
+        return fb_max_i, device_max_v, fb_min_i, device_min_v, sq1_bias_i
+
+    def analyze_squid_1_bias_sweep(
+        self, 
+        dev_max_i, 
+        dev_max_v, 
+        dev_min_i, 
+        dev_min_v,
+        rn_rs_rp_fit_points=(-16,-1), #  not used yet.
+        ic_iterations=16, # TODO: allow specifying number of fit points, and then calculate overlapping regions to perform fits on
+    ):
+        """
+        Load and reduce give us the IV curves in good units, now we can analyze the 
+        curves to give us numbers like Ic and mod depth. Also necessary before resistances can be disentangled.
+        """
+        # sorry to change the names up, but dev and fb are kind of the same thing and I now want consistency. I can change the others later.
+        # At some point scipy added an axis argument to linregress, so we can avoid some for loops
+
+        dev_max_i = dev_max_i[:,:,self.usedrows]
+        dev_max_v = dev_max_v[:,:,self.usedrows]
+        dev_min_v = dev_min_v[:,:,self.usedrows]
+        dev_min_i = dev_min_i[:,:,self.usedrows]
+        icmax,icmin,rs_plus_rp=compute_ics(
+            dev_max_i,
+            dev_max_v,
+            dev_min_i,
+            dev_min_v,
+            ic_iterations
+        )
+        rnrsrp_start, rnrsrp_end = rn_rs_rp_fit_points
+        rnrsrp_fits = stats.linregress(dev_min_i[rnrsrp_start:rnrsrp_end], dev_min_v[rnrsrp_start:rnrsrp_end], axis=0)
+        self.sq1_icmax = icmax
+        self.sq1_icmin = icmin
+        self.rs_plus_rp = rs_plus_rp
+        self.rn_plus_rs_plus_rp = rnrsrp_fits.slope
+        delta_i = dev_max_i-dev_min_i
+        self.imod_max = np.max(delta_i, axis=0)
+        return icmax,icmin, rs_plus_rp, rnrsrp_fits.slope 
+        
+    def determine_num_cells_in_series(self):
+        # for the null sweep, we can determine how many cells are placed in series in any given configuration.
+        # When a chip select is on, the number of cells in series is equal to the number of real states where that chip select is on
+        # and vice versa.
+        # though it turns out that this info was really only used in the "sanity check" plot
         pass
 
-def googly_eyes(eyes_xy, eye_size, pupil_size, x_factor, y_factor):
-    plt.plot(eyes_xy[:,0],eyes_xy[:,1],'o',markersize=eye_size,color='w',markeredgecolor='k')
-    rng = np.random.default_rng()
-    r = rng.random(2)
-    theta = rng.random(2)*2*np.pi
-    translation = (r*np.sin(theta)*x_factor, r*np.cos(theta)*y_factor)
-    pupils_xy = eyes_xy + np.array(translation).T
-    plt.plot(pupils_xy[:,0],pupils_xy[:,1],'o',markersize=pupil_size,color='k')
+    def get_diagnostic_single_states(self):
+        """
+        Goes through the yaml files that were loaded at instantiation and returns a list of sequence 
+        numbers corresponding to the "single states" where only a single chip/cluster select or row/pixel select is active
+        Also makes sure that list is deduplicated (original diag state cringe config has several duplicate sequence elements)
+        And returns the num
+        """
+        diagnostic_states = self.config["wiring"]["null_sweep"]
+        # This list has length equal to the sequence length of the cringe configuration
+        # and each element is a list of which bad16 line is active during that sequence element
+        single_state_indices = []
+        single_states_used = [] # for deduplication
+        for i,state_vector in enumerate(diagnostic_states):
+            if len(state_vector) == 1 and state_vector[0] not in single_states_used:
+                single_state_indices.append(i)
+                single_states_used.append(state_vector[0])
+        return single_state_indices
+                
+    def get_diagnostic_all_states(self):
+        """
+        Goes through the yaml files that were loaded at instantiation and returns a list of sequence 
+        numbers corresponding to the states where all PS are closed, all CS are closed, and all switches are closed.
 
-def normalize_current_for_ovals(data):
-    min_i = np.min(data,axis=-1)
-    max_i = np.max(data,axis=-1)
-    ms = min_i.shape
-    n = data.ndim
-    bcast_arg = [data.shape[-1]] + [i for i in ms]
-    # bcast_arg is the shape we can broadcast to that's closest to the shape of `data`
-    # If data has shape [8,32,8096] then ms = [8,32] and bcast_arg = [8096, 8, 32]
-    # Then we need to roll the axes around so that the tiled arrays have the same shape
-    # as data. So transpose_arg will be [1, ..., n-1, 0]
-    tpose_arg = [i+1 for i in range(n-1)] + [0]
-    min_i_tiled = np.broadcast_to(min_i,bcast_arg).transpose(tpose_arg)
-    max_i_tiled = np.broadcast_to(max_i,bcast_arg).transpose(tpose_arg)
-    
-    data_normalized = (data - min_i_tiled)/(max_i_tiled-min_i_tiled)
-    return data_normalized
+        The name of this function should be read as getting the states that have "all" of something, as opposed 
+        to reading it as getting "all diagnostic states"
 
-def get_colors(base_cmap="turbo", squish_factor=30, num_colors=11):
-    """
-    Make two sets of colors, each with num_colors values (usually 10 or 11)
-    Each set of colors has num_colors similar colors to represent different rows
-    One set contains blue shades to represent minimum values and the other contains
-    shades of red to represent maximum values. 
-    :param base_cmap: By default, to produce red and blue shades, we use the colormap "turbo"
-        But if you want you can do something else. This function selects colors from opposite ends
-        of the colormap though, so keep that in mind.
-    :param squish_factor: This is the size of the grid to use. Larger squish_factors will result
-        in the returned colors being more similar within a set. squish_factor > num_colors*2
-    :param num_colors: how many colors in a set. 10 for 2ls muxes, 11 for normal fas muxes.
-    """
-    cmap = plt.get_cmap(base_cmap)
-    colors = cmap(np.linspace(0,1,squish_factor))
-    low_colors = colors[0:num_colors]
-    hi_colors = colors[-num_colors:][::-1]
-    return low_colors, hi_colors
-
-
- ###############################################
-# Plot functions!                               #
-# For examples of what each plot function does, #
-# see the accompanying ipython notebook.        #
- ###############################################
-
-def fas_activation_plot(rs_data_ua, tri_ua, cs_ramp_ua, row, col):
-    plt.figure()
-    plt.imshow(
-        rs_data_ua[:,0,col,row,0:4096]-np.min(rs_data_ua[:,0,col,row]),
-        aspect="auto",
-        interpolation="none",
-        origin="lower",
-        extent=(min(tri_ua),max(tri_ua),min(cs_ramp_ua),max(cs_ramp_ua))
-    )
-    plt.xlabel("row select flux [$\\mu$A]")
-    plt.ylabel("chip select flux [$\\mu$A]")
-    plt.colorbar(label="sq1 response [$\\mu$A]")
-
-
-
-def get_fas_biases(rs_data, 
-                   cs_ramp, 
-                   num_cols=8, 
-                   num_rows=24,
-                   ignore_rows=[10,11,22,23]):
-    cs_flux_arr = np.zeros((num_cols,num_rows))
-    rs_flux_arr = np.zeros((num_cols,num_rows))
-    for col in range(num_cols):
-        for row in range(num_rows):
-            arr = rs_data[:,0,col,row,0:4096]
-            max_idx = np.unravel_index(np.argmax(arr, axis=None), arr.shape)
-            cs_flux = cs_ramp[max_idx[0]]
-            rs_flux = rs_data[max_idx[0],0,col,-1,max_idx[1]]
-            if row in ignore_rows: # these 2 rows are never connected: 11, 23
-                # TODO: rows 10 and 22 ARE connected in 1x11 FAS muxes, but not in 2 level switch muxes
-                cs_flux = np.nan 
-                rs_flux = np.nan
-            cs_flux_arr[col,row] = cs_flux
-            rs_flux_arr[col,row] = rs_flux
-    return cs_flux_arr, rs_flux_arr
-
-def get_fas_biases_1x11(
-    rs_data, 
-    num_cols=8, 
-    num_rows=24,
-    ignore_rows=[]
-):
-    rs_flux_arr = np.zeros((num_cols,num_rows))
-    for col in range(num_cols):
-        for row in range(num_rows):
-            arr = rs_data[:,0,col,row,0:4096]
-            max_idx = np.unravel_index(np.argmax(arr, axis=None), arr.shape)
-            rs_flux = rs_data[max_idx[0],0,col,-1,max_idx[1]]
-            if row in [11,23]+ignore_rows: # these 2 rows are never connected: 11, 23
-                # TODO: rows 10 and 22 ARE connected in 1x11 FAS muxes, but not in 2 level switch muxes
-                rs_flux = np.nan
-            rs_flux_arr[col,row] = rs_flux
-    return  rs_flux_arr
-
-
-def load_data_and_convert(filename,ramp_row=11,ssa=None,s1b=None):
-    ssa = ssa or SeriesArrayCircuit()
-    s1b = s1b or SquidBiasCircuit()
-    if "part" in filename:
-        data,bias,z = load_big_ramp(filename)
-    else:
-        z = np.load(filename)
-        # z = np.load("all_rows_2025_04_16/big_sq1_bias_ramp.npz")
-        bias = z["bias_array"]
-        data = z["data_array"]
-    data = align_ramp(data,ramp_row=ramp_row)
-    data_fb = data[:,0]
-    data_i = ssa.ssa_fb_to_sq1_i(data_fb)
-    bias_i = s1b.sq1b_to_i_closed(bias)*1e6
-    data_zero_points = data_i[0,:,:,0] # need one zero point for each row and each column
-    tile_arg = (data_fb.shape[0], data_fb.shape[3],data_zero_points.shape[0],data_zero_points.shape[1])
-    data_zero_tiled = np.broadcast_to(data_zero_points, tile_arg).transpose([0,2,3,1])  
-    # Note that these arrays are called "tiled" because I was using np.tile before. np.broadcast_to is similar,
-    # but it makes a view of the array instead of populating an entire array in memory.
-    # zero_i = np.median(data_i[0,col,row]) Could do this, but I'd rather take the value when both bias and fb are zero
-    #print(min_i)
-    data_ua = -(data_i - data_zero_tiled) * 1e6 
-    return data_ua, bias_i, data[0,0,0,ramp_row], z
-
-def calculate_icmax(bias, data):
-    """
-    given a bias array and data array with indices [bias, column, row, time],
-    calculate the current modulation depth (peak-to-peak of time series for each bias, column, row)
-    and then find the bias with maximum peak to peak for each column row.
-
-    returns: amplitude array, index of icmax, icmax
-    """
-    amplitude = np.ptp(data, axis=3) # indices now [bias, column, row]
-    max_idx = np.argmax(amplitude, axis=0) # indices now [column, row]
-    return amplitude, max_idx, bias[max_idx] 
-
-class PlotsWithSameColors:
-    """
-    To avoid repeatedly calling get_colors or having to pass two color arrays to every function,
-    this class stores the two color arrays as member variables and then all the plot functions can
-    access them
-    """
-    def __init__(self, low_colors=None, high_colors=None, nrows=10):
-        lc,hc = get_colors(num_colors=nrows)
-        if low_colors is not None:
-            self.low_colors = low_colors 
-        else:
-            self.low_colors = lc
-
-        if high_colors is not None:
-            self.high_colors = high_colors 
-        else:
-            self.high_colors = hc # can't do the high_colors or hc trick when numpy arrays are involved
-
-    def fas_activation_plot_1x11(self, rs_data_ua, tri_ua, chip, col, slope="pos"):
-        plt.figure()
-        for i in range(11):
-            if slope=="pos":
-                plt.plot(tri_ua[0:4096], rs_data_ua[0,0,col,i+chip*12,0:4096], label=f"RS {i}", c=self.low_colors[i])
-            else:
-                plt.plot(tri_ua[4096:], rs_data_ua[0,0,col,i+chip*12,4096:], label=f"RS {i}", c=self.low_colors[i])
-        plt.xlabel("row select flux [$\\mu$A]")
-        plt.ylabel("sq1 response [$\\mu$A]")
-
-    def current_modulation_plot(self, amplitude, icmax, bias_i, inspect_col, inspect_chip, nrows=10):
-        plt.figure()
-        # icmin = np.zeros(8)
-        for i in range(nrows):
-            # for j in range(4,len(amplitude)):
-            #     subarray = amplitude[0:j]
-            #     mad = stats.median_abs_deviation(subarray)
-            #     med = np.median(subarray)
-            #     deviation = (amplitude[j]-med)/mad
-            #     # print(i, bias[j], mad, deviation)
-            #     if deviation > 20:
-            #         # print(i, bias[j])
-            #         icmin[i] = bias[j]
-            #         break
-            plt.plot(bias_i, amplitude[:,inspect_col,i+inspect_chip*12], label=f"RS {i}", c=self.low_colors[i])
-            plt.axvline(icmax[inspect_col,i+inspect_chip*12], color=self.low_colors[i])
-        plt.legend()
-        plt.title("Current modulation depth")
-        plt.xlabel("SQ1 bias [$\\mu$A]")
-        plt.ylabel("Response [$\\mu$A]")
-        # np.median(bias[ic_idx])
-
-    def i_i_plot(self, data_ua, bias_i, inspect_col, inspect_chip, bad_rs=[],nrows=10):
-        plt.figure()
-        min_i = np.min(data_ua,axis=3)
-        max_i = np.max(data_ua,axis=3)
-        for i in range(nrows):
-            if i+inspect_chip*12 in bad_rs:
-                continue 
-            min_i_row = min_i[:,inspect_col,i+inspect_chip*12] #- data_i[0,inspect_col,i+inspect_chip*12,0]
-        
-            plt.plot(bias_i,min_i_row,label=f"column {i}",c=self.low_colors[i])
-        
-        for i in range(nrows):
-            if i+inspect_chip*12 in bad_rs:
-                continue
-            max_i_row = max_i[:,inspect_col,i+inspect_chip*12]# - data_i[0,inspect_col,i+inspect_chip*12,0]
-        
-            plt.plot(bias_i,max_i_row,label=f"column {i}",color=self.high_colors[i])
-        plt.plot(np.arange(15),np.arange(15),color='k',linewidth=1,label=f"x=y")
-        plt.xlabel("SQ1 Bias [$\\mu$A]")
-        plt.ylabel("SQ1 Current [$\\mu$A]")
-
-    def i_v_plot(self, data_ua, shunt_uv, inspect_col, inspect_chip,nrows=10):
-        min_i = np.min(data_ua,axis=3)
-        max_i = np.max(data_ua,axis=3)
-        plt.figure()
-        
-        # Extract 1 column and 12 rows from the whole data set
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        
-        for i in range(nrows):
-            row_idx = row_start + i
-            data_i_row = data_ua[:,col_idx,row_idx]
-            shunt_v_row = shunt_uv[:,col_idx,row_idx]
-            min_i_row = min_i[:,col_idx,row_idx]
-            min_idx = np.argmin(data_i_row,axis=1)
-            shunt_v_min = shunt_v_row[np.arange(len(min_idx)),min_idx]
-            plt.plot(shunt_v_min,min_i_row,label=f"column {i}",c=self.low_colors[i])
-        
-            max_i_row = max_i[:,col_idx,row_idx] 
-            max_idx = np.argmax(data_i_row,axis=1)
-            shunt_v_max = shunt_v_row[np.arange(len(max_idx)),max_idx]
-            plt.plot(shunt_v_max,max_i_row,label=f"column {i}",c=self.high_colors[i])
-        
-            # plt.plot(shunt_v,-max_i,label=f"column {i}",color=low_colors[i])
-        # plt.plot(np.arange(15),np.arange(15),color='k',linewidth=1,label=f"x=y")
-        plt.xlabel("SQ1 Bias [$\\mu$V]")
-        plt.ylabel("SQ1 Current [$\\mu$A]")
-
-    def device_resistance_plot(
-        self, 
-        min_i, 
-        max_i, 
-        rd_at_iin_min, 
-        rd_at_iin_max, 
-        inspect_col, 
-        inspect_chip,
-        nrows=10):
-    # Extract 1 column and 12 rows from the whole data set
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        
-        plt.figure()
-        for i in range(nrows):
-            row_idx = row_start + i
-            plt.plot(max_i[1:,col_idx,row_idx],rd_at_iin_max[1:,col_idx,row_idx],c=self.high_colors[i])
-            plt.plot(min_i[1:,col_idx,row_idx],rd_at_iin_min[1:,col_idx,row_idx],c=self.low_colors[i])
-            # note that the 1: above is because you can't calculate resistance if no current is flowing.
-        plt.title("Device normal resistance")
-        plt.xlabel("SQ1 current [$\\mu$A]")
-        plt.ylabel("SQ1 resistance [$\\Omega$]")
-
-    def device_dynamic_resistance_plot(
-        self,min_i, 
-        max_i, 
-        rdyn_at_iin_min, 
-        rdyn_at_iin_max, 
-        inspect_col, 
-        inspect_chip,
-        nrows=10):
-        plt.figure()
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        for i in range(nrows):
-            row_idx = row_start + i
-            plt.plot(max_i[1:,col_idx,row_idx],rdyn_at_iin_max[1:,col_idx,row_idx],'-',c=self.high_colors[i])
-            plt.plot(min_i[1:,col_idx,row_idx],rdyn_at_iin_min[1:,col_idx,row_idx],'-',c=self.low_colors[i])
-            # note that the 1: above is because you can't calculate resistance if no current is flowing.
-        plt.title("Device dynamic resistance")
-        plt.xlabel("SQ1 current [$\\mu$A]")
-        plt.ylabel("SQ1 R$_{dyn}$ [$\\Omega$]")
-
-    def rdyn_oval_plot(self,data_normalized, rdyn, ic_idx, inspect_col, inspect_chip, silly=False,nrows=10):
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        
-        plt.figure()
-        for i in range(nrows):
-            row_idx = row_start + i 
+        Returns a 4-tuple of state indices:
+        (all cs open, all ps open, all open, all closed) (these are indices to the null_sweep sequence)
+        """
+        diagnostic_states = self.config["wiring"]["null_sweep"]
+        # This list has length equal to the sequence length of the cringe configuration
+        # and each element is a list of which bad16 line is active during that sequence element
+        chip_selects = set(self.config["wiring"]["cs_sequence"]) - set([-1]) # I'm using chip and cluster interchangeably for the purpose of the code
+        row_selects = set(self.config["wiring"]["rs_sequence"]) - set([-1])
+        all_states_indices = [-1,-1,-1,-1] # (all cs open, all ps open, all open, all closed)
+        for i,state_vector in enumerate(diagnostic_states):
+            if set(state_vector) == chip_selects:
+                # check if this is the all cs open state
+                all_states_indices[0] = i
             
-            ic_i = ic_idx[col_idx, row_idx] 
-            plt.plot(data_normalized[ic_i,col_idx,row_idx],rdyn[ic_i,col_idx,row_idx],'.',c=self.low_colors[i],markersize=0.5)
-        plt.xlabel("Normalized current, 0=$I_{min}$ 1=$I_{max}$")
-        plt.ylabel("R$_{dyn}$ [$\\Omega$]")
-        if silly:
-            eyes_xy = np.array([(0.3,16),(0.7,16)])
-            googly_eyes(eyes_xy, 50, 25, 0.04, 0.5)
+            if set(state_vector) == row_selects:
+                all_states_indices[1] = i
 
-    def squid_curve_input_plot(self, tri_i, d_i, inspect_col, inspect_chip,nrows=10):
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        plt.figure()
-        for i in range(nrows):
-            stop_idx = tri_i.shape[0]//2
-            device_current = d_i[col_idx,row_start+i,:stop_idx]*1e6
-            current_subtracted = device_current-min(device_current)
-            plt.plot(tri_i[:stop_idx], current_subtracted,c=self.low_colors[i],label=i)
-            plt.xlabel("input current [uA]")
-            plt.ylabel("Device current (uA) + arb offset")
+            if set(state_vector) == row_selects.union(chip_selects):
+                all_states_indices[2] = i
 
-    def squid_gain_plot(self, tri_i, gain, inspect_col, inspect_chip,nrows=10):
-        plt.figure()
-        col_idx = inspect_col
-        row_start= inspect_chip*12
+            if all_states_indices[3] == -1 and len(state_vector) == 0:
+                # There are probably many "all off" states, so take the 1st one.
+                # The original code took the 2nd one, but it shouldn't matter...
+                all_states_indices[3] = i
 
-        stop_idx = tri_i.shape[0]//2
-        plt.axhline(0,color='k',linewidth=1)
-        for i in range(nrows):
-            
-            plt.plot(tri_i[1:stop_idx],
-                     gain[col_idx,row_start+i,1:stop_idx]*1e6,
-                     label="increasing I",
-                     c=self.low_colors[i]
-                    )
-            #plt.plot(tri_i_filtered[stop_idx+1:],np.gradient(d_i_filtered[1,3,stop_idx+1:]*1e6)/np.gradient(tri_i_filtered[stop_idx+1:]),label="decreasing I")
-        plt.xlabel("Input current [$\\mu$A]")
-        plt.ylabel("Gain [unitless] = $dI_{SQ1}/dI_{in}$")
+        if -1 in all_states_indices:
+            raise RuntimeError("Could not find all diagnostic states. Check the null_sweep array in your yaml file")
+        return tuple(all_states_indices)
 
-    def gain_oval_plot(self, norm_i, gain, inspect_col, inspect_chip, silly=False,nrows=10):
-        plt.figure()
-        col_idx = inspect_col
-        row_start= inspect_chip*12
-        for i in range(nrows):
-            plt.plot(norm_i[col_idx, row_start+i], gain[col_idx, row_start+i]*1e6, '.', color=self.low_colors[i], markersize=0.5)
-        if silly:
-            eyes_xy = np.array([(0.3,16),(0.7,16)])
-            googly_eyes(eyes_xy, 50, 25, 0.04, 0.5)
-        plt.xlabel("Normalized current, 0=$I_{min}$ 1=$I_{max}$")
-        plt.ylabel("Squid gain [unitless]")
+    def get_rpara_from_null_sweep(self, dev_max_i, dev_max_v, lin_fit_step_size=5):
+        # r_para is the slope of the non-all-off states starting from v=i=0
+        
+        states = self.get_diagnostic_single_states()
+        diagnostic_single_max_i = dev_max_i[:,:,states]
+        diagnostic_single_max_v = dev_max_v[:,:,states]
+        
+        slopes, intercepts, npoints = greedy_linear_fit(diagnostic_single_max_i, diagnostic_single_max_v, lin_fit_step_size)
+        self.rpara = slopes
+        return slopes
 
-def calculate_device_voltage(data_ua, bias_i, rshunt):
-    bias_broadcast = np.broadcast_to(bias_i, (8,data_ua.shape[2],8192,bias_i.shape[0]))
-    bias_tiled = bias_broadcast.transpose([3,0,1,2]) 
-    shunt_uv = (bias_tiled - data_ua) * rshunt# also = voltage across squids
-    return shunt_uv
+    def calculate_switch_ics(
+        self,
+        dev_max_i, 
+        dev_max_v, 
+        dev_min_i, 
+        dev_min_v,
+        ic_iterations=16
+    ):
+        """
+        Given the iv data for the null state sweep, compute the switch IC.
+        Returns (ics_max, ics_min, rp_slope)
+        where each element of the tuple is an array with dimensions [column, (cs open, ps open, all closed)]
+        """
+        states = self.get_diagnostic_all_states()
+        states = (states[0],states[1],states[3])
+        self.switch_ics = compute_ics(
+            dev_max_i[:,:,states], 
+            dev_max_v[:,:,states], 
+            dev_min_i[:,:,states], 
+            dev_min_v[:,:,states],
+            ic_iterations
+        )
+        return self.switch_ics 
 
-def load_input_ramp(input_ramp_file, ssa=None):
-    ssa = ssa or SeriesArrayCircuit()
-    z = np.load(input_ramp_file,allow_pickle=True)
-    d = np.array([z["data_array"]]) # add an extra index so that I don't have to make align_ramp more robust to number of indices
-    d_fb = align_ramp(d)[0,0] # remove the extra index from above and choose to view only feedback (not error signal)
-    tri = d_fb[0,-1]
-    inp = InputCircuit()
-    tri_i = inp.dac_to_i(tri)*1e6
-    d_i = ssa.ssa_fb_to_sq1_i(d_fb)
-    return tri_i, d_i, z
+    def make_column_parameters_table(self):
+        column_names = self.config["wiring"]["columns"]
+        ic_sw_max, ic_sw_min, _ = self.switch_ics
+        ic_sw_max *= 1e6
+        ic_sw_min *= 1e6
+        self.column_params_table = pd.DataFrame({
+            "Column Index":list(range(len(column_names))),
+            "Col":column_names,
+            "CS Open Min (uA)":ic_sw_min[:,0], 
+            "CS Open Max (uA)":ic_sw_max[:,0],
+            "PS Open Min (uA)":ic_sw_min[:,1],
+            "PS Open Max (uA)":ic_sw_max[:,1],
+            "All Closed Min (uA)":ic_sw_min[:,2],
+            "All Closed Max (uA)":ic_sw_max[:,2]
+        })
+        # todo: add statistics columns.
+        return self.column_params_table
+        
+    def make_row_parameters_table(self):
+        column_names = np.array(self.config["wiring"]["columns"])
+        # strap in, folks, we're going to be doing a lot of fancy indexing.
+        icmax_arr = self.sq1_icmax*1e6
+        icmin_arr = self.sq1_icmin*1e6
+        dimax_arr = self.imod_max*1e6
+        rs_T=self.rs_plus_rp.T - np.median(self.rpara,axis=1) # should only be 1 rpara for each column
+        self.rseries = rs_T.T
+        self.rnormal = self.rn_plus_rs_plus_rp - self.rs_plus_rp
+        arr_shape = icmax_arr.shape
+        col,seq = np.mgrid[0:arr_shape[0],0:arr_shape[1]]
+        # col and row are both arrays of shape arr_shape. The col array contains the column number of every element,
+        # and the seq array contains the sequence index of every element.
+        rs,cs = self.sequence_num_to_row_select(seq)
+        self.row_params_table = pd.DataFrame({
+            "Col":column_names[col.flatten()],
+            "CS":cs.flatten(),
+            "PS":rs.flatten(), # dangit, I've been calling it RS this whole time
+            "Icmin (uA)":icmin_arr.flatten(),
+            "Icmax (uA)":icmax_arr.flatten(),
+            "dImax (uA)":dimax_arr.flatten(),
+            "Rs (Ohms)":self.rseries.flatten(),
+            "Rn (Ohms)":self.rnormal.flatten(),
+            "BR (uOhm/mOhm)":self.shunt_bypass_ratio.flatten()*1e3
+        })
+        return self.row_params_table
+        
+    def load_detector_bias_sweep(self,data_location):
+        """
+        I don't yet know whether this will end up being the same as the
+        corresponding ramp for the input ramp test that is performed on 
+        chips that don't have integrated interface circuits
+        It probably will be.
+        """
+        data = self.load_single_sweep(data_location, servo_on=self.config["input_ramp"]["servo_on"])
+        
+        return data
+
+    def load_single_sweep(self,data_location,servo_on="ssa"):
+
+        data_loc = Path(data_location)/"data.npz"
+        try:
+            data = np.load(data_loc)["fb"] 
+        except KeyError:
+            data = np.load(data_loc)["data"] 
+        triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
+        if servo_on=="sq1":
+            data *= self.sq1_polarity
+            data[:,triangle_row] *= self.sq1_polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
+        else:
+            data *= self.ssa_polarity
+            data[:,triangle_row] *= self.ssa_polarity # reset polarity of the triangle row (or do nothing if polarity is 1)
+        return data
+
+    def reduce_detector_bias_sweep(self, data, do_averaging=True):
+        """
+        I don't yet know whether this will end up being the same as the
+        corresponding ramp for the input ramp test that is performed on 
+        chips that don't have integrated interface circuits.
+        If all I'm doing is converting the data from DAC to current, it should be.
+        Wait, maybe not. I think in the sumo1 cryostat we had been servoing on the series array
+        still when taking input ramp data.
+        """
+        # servoing on sq1 for db sweep. This is not always the case, and will need updated for sumo1. Or we change sumo1 to servo on sq1. shrug.
+        assert self.config["input_ramp"]["servo_on"]=="sq1", "need code update to handle ssa-servoed input ramps"
+        sq1fb_loc=self.config["wiring"]["sq1_fb"].lower()
+        try:
+            sq1fb_dac_volts = np.array(self.cryostat["crate"][f"dfb_{sq1fb_loc}_voltages"])
+        except IndexError:
+            print("Check your config files to ensure that your wiring/sq1_fb value is A or B")
+            raise
+        # Set up the feedback squid 1 scaling
+        cryostat_sq1fb_r = np.array(self.cryostat["sq1_fb_series_resistance"])
+        crate_sq1fb_r = np.array(self.cryostat["crate"][f"dfb_{sq1fb_loc}_rseries"])
+        sq1fb_circuit=SquidFeedbackCircuit(
+            m=self.config["chip_info"]["sq1_min"]/self.config["chip_info"]["sq1_mfb"],
+            r=cryostat_sq1fb_r+crate_sq1fb_r,
+            dac_volts=np.array(sq1fb_dac_volts)
+        )
+        # We need to handle input circuit scaling differently between dfb and bad16 cards
+        # due to having different input circuits on different columns (dfb) vs rows (bad16)
+        db_series_r = np.array(self.cryostat["db_series_resistance"])+np.array(self.cryostat["crate"]["db_card_rseries"])
+        db_dac_v = np.array(self.cryostat["crate"]["db_voltages"])
+        if self.config["wiring"]["input_card_type"] == "dfb":
+            db_circuit = InputCircuit(
+                r=db_series_r,
+                dac_volts=db_dac_v
+            )
+        elif self.config["wiring"]["input_card_type"] == "bad16":
+            inp_seq = np.array(self.config["wiring"]["bad16_input_sequence"])
+            db_series_r_sequence = db_series_r[inp_seq]
+            db_dac_v_sequence = db_dac_v[inp_seq]
+            db_dac_v_sequence[inp_seq==-1]=0 # prevent confusion by zeroing out rows without input circuits
+            db_circuit = InputCircuit(
+                r=db_series_r_sequence,
+                dac_volts = db_dac_v_sequence
+            )
+        else:
+            raise ValueError("Invalid input card type in config yaml")
+        triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
+        aligned_data=align_single_ramp(data, triangle_row)
+        if do_averaging:
+            averaged_data = triangle_dwell_time_averaging(aligned_data,triangle_row)
+        else:
+            averaged_data = aligned_data
+        # now we know that aligned_data[:,:,0] has triangle=0
+        # depending on the value of dwell there could be more.
+        # or we could do it carl's way
+        #zero_point_indices = aligned_data[0,triangle_row]==0
+        #zero_point = np.mean(aligned_data[:,:,zero_point_indices],axis=2) 
+        # that wins us like 0.8 dac units. As Hannes would say, if your experiment relies
+        # on 0.8 dac units, you've designed your experiment wrong.
+        # We could also use "baseline" data. Nah.
+        shifted_data = (averaged_data.transpose(2,0,1) - averaged_data[:,:,0]).transpose(1,2,0)
+        #shifted_data = (aligned_data.transpose(2,0,1) - zero_point).transpose(1,2,0)
+        scaled_data = sq1fb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)
+        bcast_arg = [scaled_data.shape[1], scaled_data.shape[0], scaled_data.shape[2]]
+        if self.config["wiring"]["input_card_type"] == "dfb":
+            # Keep pulling the trick where you transpose the data so that its last dimension matches the 
+            # dimension of whatever you want to multiply by, which is column-wise resistors in this case
+            scaled_triangle = db_circuit.dac_to_i(shifted_data[:,triangle_row].T).T # (.T is the same as transpose(1,0)
+            # The triangle has shape [columns, time], and to make sure it's always the same shape
+            # regardless of whether the input is on the dfb or input we should 
+            # instead broadcast it to shape [columns, rows, time]. But broadcast_to alwas puts existing
+            # dimensions last, so we need to broadcast it to [rows,columns,time] first and then transpose
+            data_shaped_triangle = np.broadcast_to(scaled_triangle,bcast_arg).transpose(1,0,2)
+        else:
+            # input triangle on bad16 card
+            # The arrays in the db circuit have shape [n_rows]
+            triangle = shifted_data[:,triangle_row]
+            # our triangle has shape [ncols, time]. Broadcast it to [rows, columns, time]
+            # then transpose it to [columns, time, rows]
+            broadcast_triangle = np.broadcast_to(triangle,bcast_arg).transpose(1,2,0)
+            scaled_triangle = db_circuit.dac_to_i(broadcast_triangle)
+            # go from [column, time, row] to [row, column, time]
+            data_shaped_triangle = scaled_triangle.transpose(2,0,1)
+        # zero out the triangle row in the original data since it no longer makes sense
+        scaled_data[:,triangle_row] = 0
+        return scaled_data, data_shaped_triangle
+
+    def analyze_db_sweep_sq1_servo(self, data, triangle):
+        """
+        If you're analyzing an input ramp data set that servoed on SQ1, use
+        this function. If you servoed on the SSA, we'd need a different function.
+        """
+        data = data[:,self.usedrows]
+        triangle = triangle[:,self.usedrows]
+        # since we servoed on sq1, there should be a simple linear response between
+        # the triangle and the data. The meaning of that line will be different on 
+        # different devices, however. For now we're assuming you have a bypass resistor
+        # and output the slope of these lines as the ratio of your shunt/bypass resistance
+        result = stats.linregress(triangle, data, axis=2)
+        self.shunt_bypass_ratio = result.slope
+        return result
+
+    def load_1d_pscs_sweep(self,data_location):
+        return self.load_single_sweep(data_location)
+
+    def reduce_1d_pscs_sweep(self,data,do_averaging=True):
+        # servoing on ssa
+        # Triangle on badcard
+        ssafb_loc=self.config["wiring"]["ssa_fb"].lower()
+        try:
+            ssafb_dac_volts = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_voltages"])
+        except IndexError:
+            print("Check your config files to ensure that your wiring/ssa_fb value is A or B")
+            raise
+        cryostat_ssa_rseries = np.array(self.cryostat["ssa_fb_series_resistance"])
+        crate_ssa_rseries = np.array(self.cryostat["crate"][f"dfb_{ssafb_loc}_rseries"])
+        ssafb_circuit = SeriesArrayCircuit(
+            m=self.cryostat["ssa_mratio"], 
+            r=cryostat_ssa_rseries+crate_ssa_rseries,
+            dac_volts=ssafb_dac_volts
+        )
+        pscs_circuit = RowSelectCircuit(
+            r=np.nanmedian(np.array(self.cryostat["fas_series_resistance"])+np.array(self.cryostat["crate"]["bad16_rseries"])), 
+            # we have to assume that PS current === CS current, which precludes
+            # having nice calibrations. If you want good calibration, you need to do the 2d sweep.
+            # I guess we could also do averages of PAIRS of PS and CS, but I don't know how much that would gain us.
+            # I don't think it would be worth the effort.
+            # No. all the fas series resistances are usually within 0.5%
+            dac_volts = np.median(np.array(self.cryostat["crate"]["bad16_voltages"]))
+        )
+        # from here on out this is almost just copy/pasted from reduce_detector_bias_sweep
+        triangle_row = self.config["shared_test_params"]["row_for_triangle_echo"]
+        aligned_data = align_single_ramp(data,triangle_row)
+        if do_averaging:
+            averaged_data = triangle_dwell_time_averaging(aligned_data,triangle_row)
+        else:
+            averaged_data = aligned_data
+        shifted_data = (averaged_data.transpose(2,0,1) - averaged_data[:,:,0]).transpose(1,2,0)
+        scaled_data = ssafb_circuit.dac_to_i(shifted_data.transpose(1,2,0)).transpose(2,0,1)
+        scaled_triangle = pscs_circuit.dac_to_i(shifted_data[:,triangle_row].T).T
+        scaled_data[:,triangle_row] = scaled_triangle
+        return scaled_data, scaled_triangle
